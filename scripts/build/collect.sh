@@ -55,7 +55,10 @@ fi
 
 # License texts of the binaries that may not be redistributed without them.
 lic="$(mktemp -d)"
-for pat in $(conf::get "$DCONF" BINARY_LICENSES); do
+# Split the patterns without globbing them here: with nullglob on, a pattern
+# that matches nothing in the current directory would vanish from the list.
+read -ra license_patterns <<<"$(conf::get "$DCONF" BINARY_LICENSES)"
+for pat in "${license_patterns[@]}"; do
   # shellcheck disable=SC2231  # $pat is a filename pattern from device.conf
   for f in "$OPENWRT_DIR"/build_dir/target-*/$pat; do
     [[ -f "$f" ]] || continue

@@ -11,8 +11,11 @@ log::error() {
 }
 log::die() { log::error "$*"; exit 1; }
 
-# Repository root (the directory holding features/, devices/, builds/).
-myusen::root() { cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd; }
+# Repository root (the directory holding features/, devices/, builds/),
+# resolved once when this file is sourced: BASH_SOURCE can be a relative
+# path, which stops working once a script changes directory.
+MYUSEN_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+myusen::root() { printf '%s\n' "$MYUSEN_ROOT"; }
 
 # conf::get FILE KEY -> value of `KEY=value` (last one wins). Lines starting with
 # `#` and blank lines are ignored. Values are taken literally: no quoting, no
