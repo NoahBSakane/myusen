@@ -1,0 +1,3 @@
+ddns-scripts
+ddns-scripts-services
+luci-app-ddns

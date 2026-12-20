@@ -1,0 +1,5 @@
+files/etc/uci-defaults/999-QOL_config and files/lib/upgrade/keep-apk-conffiles.sh
+are copied unchanged from JuliusBairaktaris/Qualcommax_NSS_Builder at
+f318bbf6 (devices/common/files/), GPL-2.0 (see LICENSES/GPL-2.0).
+The upstream sshd_config.d/10-root-login.conf (root login with an empty
+password) is deliberately not copied.

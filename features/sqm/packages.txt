@@ -1,0 +1,2 @@
+sqm-scripts=m
+luci-app-sqm=m

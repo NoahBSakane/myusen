@@ -1,0 +1,19 @@
+{
+  "comment": "Classification rules of the upstream watch (S/B/R/N), carried over from the old builder's watch. own_targets is added at run time from devices/*/device.conf.",
+  "behavior_paths": [
+    "(^|/)base-files(/|$)",
+    "(^|/)sysupgrade(/|$)",
+    "(^|/)board_detect(/|$)",
+    "(^|/)netifd(/|$)",
+    "(^|/)wifi-scripts(/|$)",
+    "(^|/)hostapd/patches(/|$)",
+    "(^|/)qca-nss-[^/]+(/|$)",
+    "(^|/)qca-mcs(/|$)",
+    "(^|/)nss-firmware(/|$)",
+    "(^|/)dnsmasq/(files|init)(/|$)",
+    "(^|/)procd/(files|init)(/|$)",
+    "^features/[^/]+/files(/|$)"
+  ],
+  "other_targets": ["realtek", "mediatek", "layerscape", "ramips"],
+  "generic_advisory_names": ["sed", "awk", "ip", "curl", "luci"]
+}

@@ -1,0 +1,5 @@
+CONFIG_TARGET_bcm53xx=y
+CONFIG_TARGET_bcm53xx_generic=y
+CONFIG_TARGET_bcm53xx_generic_DEVICE_buffalo_wxr-1900dhp2=y
+# Wired only: no wireless supplicant.
+CONFIG_PACKAGE_wpad-basic-mbedtls=n

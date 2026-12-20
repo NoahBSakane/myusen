@@ -1,0 +1,2 @@
+# The daemon only: luci-app-https-dns-proxy has CVE-2026-46368.
+https-dns-proxy

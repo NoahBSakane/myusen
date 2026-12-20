@@ -1,0 +1,9 @@
+# OpenSSH in place of dropbear (dropbear=n is in config).
+openssh-server
+openssh-sftp-server
+openssh-moduli
+# OpenSSL everywhere a library choice exists.
+apk-openssl
+libopenssl
+libopenssl-oqsprovider
+libustream-openssl

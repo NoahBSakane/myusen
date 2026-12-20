@@ -1,0 +1,27 @@
+bcm53xx: add Buffalo WXR-1900DHP2 (trial)
+
+The WXR-1900DHP2 is reported to be the WXR-1900DHP with changes around
+USB. This starts from the WXR-1900DHP definition and its device tree;
+what differs is to be found on the device and then sent upstream.
+
+The image keeps the DHP's device tree, so the board name the running
+system reports is buffalo,wxr-1900dhp, and sysupgrade must accept it.
+
+--- a/target/linux/bcm53xx/image/Makefile
++++ b/target/linux/bcm53xx/image/Makefile
+@@ -256,6 +256,15 @@ define Device/buffalo_wxr-1900dhp
+ endef
+ TARGET_DEVICES += buffalo_wxr-1900dhp
+ 
++define Device/buffalo_wxr-1900dhp2
++  $(call Device/buffalo/Default)
++  DEVICE_MODEL := WXR-1900DHP2
++  DEVICE_DTS := bcm4709-buffalo-wxr-1900dhp
++  DEVICE_PACKAGES := $(USB3_PACKAGES)
++  SUPPORTED_DEVICES += buffalo,wxr-1900dhp
++endef
++TARGET_DEVICES += buffalo_wxr-1900dhp2
++
+ define Device/buffalo_wzr-600dhp2
+   $(call Device/buffalo/Default)
+   DEVICE_MODEL := WZR-600DHP2

@@ -1,0 +1,10 @@
+{
+  "comment": "Upstream sources the watch follows besides the pinned trees and feeds. A compare source is compared from baseline to the tip of ref (the baseline is what was last copied from it); a tags source reports a new newest tag.",
+  "sources": [
+    {"name": "qualcommax_nss_builder", "kind": "compare", "tier": 2, "layout": "builder",
+     "repo": "JuliusBairaktaris/Qualcommax_NSS_Builder", "ref": "main",
+     "baseline": "f318bbf6fe7d0942cc9d42cbeef0fbd4e4757d99"},
+    {"name": "linux_mainline", "kind": "tags", "tier": 0,
+     "repo": "torvalds/linux", "pattern": "^v[0-9]+\\.[0-9]+(-rc[0-9]+)?$"}
+  ]
+}

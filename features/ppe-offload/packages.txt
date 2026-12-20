@@ -1,0 +1,18 @@
+# tc userspace and the sched kmods the PPE offloads are driven from.
+tc-tiny
+kmod-sched-flower
+kmod-sched-prio
+kmod-sched-act-police
+kmod-sched-act-pedit
+kmod-sched-act-vlan
+kmod-sched-mqprio
+kmod-sched-ets
+kmod-sched-red
+kmod-sched-gred
+dcb
+ethtool-full
+devlink
+# SQM offload into the PPE shaper. Measured before it goes into the image
+# (DESIGN §6), so APK only for now.
+qca-ppe-qos=m
+luci-app-qca-ppe-qos=m

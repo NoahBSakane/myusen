@@ -1,0 +1,2 @@
+miniupnpd-nftables
+luci-app-upnp

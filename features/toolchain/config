@@ -1,0 +1,24 @@
+# Same compiler and toolchain settings as the upstream builder
+# (JuliusBairaktaris/Qualcommax_NSS_Builder devices/common/config).
+CONFIG_DEVEL=y
+CONFIG_TOOLCHAINOPTS=y
+CONFIG_GCC_USE_VERSION_15=y
+CONFIG_BINUTILS_USE_VERSION_2_46=y
+CONFIG_CCACHE=y
+CONFIG_USE_GC_SECTIONS=y
+CONFIG_USE_LTO=y
+CONFIG_USE_MOLD=y
+CONFIG_ZLIB_OPTIMIZE_SPEED=y
+CONFIG_BUILD_PATENTED=y
+CONFIG_EXPERIMENTAL=y
+# Rust stays (prebuilt), but nothing in these images needs Rust in the kernel
+# or the Rust code generators. KERNEL_RUST selects BUILD_BINDGEN, and bindgen
+# makes a DEVEL build compile LLVM from source (USE_LLVM_BUILD), which took
+# about three and a half hours of the first build on a 2-core runner and left
+# no time for the rest. The upstream builder turns KERNEL_RUST off the same
+# way for its small-kernel boards (devices/ipq807x-6m-kernel/config).
+CONFIG_RUST_TOOLCHAINOPTS=y
+# CONFIG_KERNEL_RUST is not set
+# CONFIG_BUILD_BINDGEN is not set
+# CONFIG_USE_CBINDGEN is not set
+# CONFIG_USE_CORROSION is not set

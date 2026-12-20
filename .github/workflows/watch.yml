@@ -1,0 +1,99 @@
+# Daily upstream watch (DESIGN §2, §3): classify upstream changes S/B/R/N,
+# report them in one Issue (S and advisories privately), and close ledger
+# entries that have landed upstream with a PR that is merged straight away.
+name: Watch
+
+on:
+  schedule:
+    - cron: '0 21 * * *'  # 06:00 JST
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      COMMIT_NAME: ${{ vars.COMMIT_NAME || 'Noah B. Sakane' }}
+      COMMIT_EMAIL: ${{ vars.COMMIT_EMAIL || '100352806+NoahBSakane@users.noreply.github.com' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends jq python3-yaml
+
+      - name: Read the state branch
+        run: |
+          set -euo pipefail
+          gh auth setup-git
+          mkdir -p state
+          if git ls-remote --exit-code --heads "https://github.com/${GITHUB_REPOSITORY}.git" watch-state >/dev/null; then
+            git clone -q --depth 1 --branch watch-state "https://github.com/${GITHUB_REPOSITORY}.git" state
+          else
+            git -C state init -q -b watch-state
+            git -C state remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          fi
+
+      - name: Watch
+        id: watch
+        run: |
+          set -euo pipefail
+          mapfile -t trees < <(scripts/watch/trees.sh "$RUNNER_TEMP/trees")
+          scripts/watch/installed.sh "$GITHUB_REPOSITORY" >"$RUNNER_TEMP/installed.txt"
+          scripts/watch/watch.sh --out out --state state/state.json \
+            --installed "$RUNNER_TEMP/installed.txt" "${trees[@]}" >result.json
+          echo "changed=$(jq -r .changed result.json)" >>"$GITHUB_OUTPUT"
+          echo "closable=$(jq -r '.closable | join(" ")' result.json)" >>"$GITHUB_OUTPUT"
+          cat out/public.md >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Report
+        if: steps.watch.outputs.changed == 'true'
+        env:
+          PRIVATE_REPO: ${{ vars.WATCH_PRIVATE_REPO }}
+          PRIVATE_GH_TOKEN: ${{ secrets.WATCH_PRIVATE_TOKEN }}
+        run: scripts/watch/notify.sh out "$GITHUB_REPOSITORY" "$PRIVATE_REPO"
+
+      - name: Save the state
+        run: |
+          set -euo pipefail
+          cp out/state.json state/state.json
+          cd state
+          git add state.json
+          if git diff --cached --quiet; then exit 0; fi
+          git -c user.name="$COMMIT_NAME" -c user.email="$COMMIT_EMAIL" commit -q -m 'Record the upstream watch state'
+          git push -q origin HEAD:watch-state
+
+      - name: Close landed ledger entries
+        if: steps.watch.outputs.closable != ''
+        env:
+          CLOSABLE: ${{ steps.watch.outputs.closable }}
+        run: |
+          set -euo pipefail
+          read -ra ids <<<"$CLOSABLE"
+          branch="watch/ledger-close-$(date -u +%Y%m%d)"
+          git switch -c "$branch"
+          python3 scripts/ledger/ledger.py close --id "${ids[@]}" --reason "Landed upstream (found by the watch)"
+          git add ledger/ledger.yaml
+          git -c user.name="$COMMIT_NAME" -c user.email="$COMMIT_EMAIL" commit -q -m "Close landed ledger entries: ${ids[*]}"
+          git push -q origin "$branch"
+          gh api "repos/$GITHUB_REPOSITORY/pulls" -f title="Close landed ledger entries" -f head="$branch" -f base=main \
+            -f body="The watch found these entries landed upstream: ${ids[*]}" --jq .html_url
+          # Fast-forward main to the branch, which marks the PR merged.
+          git push -q origin "$branch:main" || echo "::warning::main moved; the PR stays open"

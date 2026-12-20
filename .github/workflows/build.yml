@@ -1,0 +1,252 @@
+name: Build
+
+# One image per builds/<device>-<role>/, each built, checked and released on
+# its own (DESIGN §3: main and sealed move per build). For now started by hand;
+# the daily build-on-change and the promotion to sealed come later.
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: builds/<name> to build (empty = every build)
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}-${{ inputs.build || 'all' }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      builds: ${{ steps.plan.outputs.builds }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          WANT: ${{ inputs.build }}
+        run: bash scripts/build/plan.sh "$WANT" >>"$GITHUB_OUTPUT"
+
+  build:
+    name: Build ${{ matrix.build }}
+    needs: plan
+    runs-on: ubuntu-26.04
+    # The job limit. The make step stops itself early enough to save ccache,
+    # so a build that runs out of time is finished by re-running the job.
+    timeout-minutes: 360
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        build: ${{ fromJSON(needs.plan.outputs.builds) }}
+    env:
+      BUILD: ${{ matrix.build }}
+      GH_TOKEN: ${{ github.token }}
+      REPO_PUBLIC: ${{ github.event.repository.private == false }}
+    steps:
+      - name: Note the start time
+        run: echo "JOB_START=$(date +%s)" >>"$GITHUB_ENV"
+
+      - name: Checkout builder
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          path: builder
+          persist-credentials: false
+
+      # An OpenWrt build with every kmod needs more room than the runner
+      # leaves free; these toolchains are not used.
+      - name: Free disk space
+        run: |
+          set -euo pipefail
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true
+          df -h /
+
+      - name: Install build dependencies
+        run: |
+          set -euo pipefail
+          # The minimal OpenWrt prerequisites for Ubuntu 26.04 (as the upstream
+          # builder), plus rsync and zstd for the release assets.
+          sudo apt-get -o Acquire::Retries=5 update || true
+          sudo apt-get -o Acquire::Retries=5 install -y \
+            bzip2 g++ gawk gcc git glibc-source libncurses-dev make rsync zstd
+
+      - name: Resolve pins
+        id: pins
+        run: |
+          set -euo pipefail
+          bash builder/scripts/build/pins.sh "$BUILD" >pins.json
+          repo=$(jq -r '.tree.repo' pins.json)
+          repo=${repo#https://github.com/}
+          {
+            echo "repo=${repo%.git}"
+            echo "sha=$(jq -r '.tree.sha' pins.json)"
+            echo "tree=$(jq -r '.tree.name' pins.json)"
+          } >>"$GITHUB_OUTPUT"
+
+      - name: Checkout the source tree
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ steps.pins.outputs.repo }}
+          ref: ${{ steps.pins.outputs.sha }}
+          # The version string (rNNNNN) counts commits, so the history is needed.
+          fetch-depth: 0
+          path: openwrt
+          persist-credentials: false
+
+      - name: Prepare the tree
+        run: bash builder/scripts/build/prepare.sh "$BUILD" openwrt
+
+      - name: Check the configuration
+        run: bash builder/scripts/check/config.sh openwrt/.myusen/requested.tsv openwrt/.config openwrt/.myusen/config-report.txt
+
+      # A fixed key lets every image read the next release's kmod feed
+      # (DESIGN §8). Without the secret OpenWrt makes a key per build.
+      - name: Package signing key
+        working-directory: openwrt
+        env:
+          APK_SIGN_KEY: ${{ secrets.APK_SIGN_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$APK_SIGN_KEY" ]]; then
+            (umask 077; printf '%s\n' "$APK_SIGN_KEY" >private-key.pem)
+            echo "signing with the fixed key: $(openssl ec -in private-key.pem -pubout 2>/dev/null | sha256sum | cut -c1-16)"
+          else
+            echo "::warning::no APK_SIGN_KEY secret: this build signs its packages with a key of its own"
+          fi
+
+      - name: Set reproducible-build env
+        working-directory: openwrt
+        run: |
+          set -euo pipefail
+          {
+            echo "SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)"
+            echo "TZ=UTC"
+            echo "LC_ALL=C"
+            echo "KBUILD_BUILD_USER=builder"
+            echo "KBUILD_BUILD_HOST=github"
+          } >>"$GITHUB_ENV"
+
+      # Verified downloads are kept between runs; download.pl deletes any that
+      # no longer match their hash.
+      - name: Restore sources
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: openwrt/dl
+          key: dl-${{ github.run_id }}
+          restore-keys: dl-
+
+      - name: Download sources
+        id: download
+        working-directory: openwrt
+        run: |
+          set -euo pipefail
+          mkdir -p dl
+          before=$(find dl -maxdepth 1 -type f | wc -l)
+          for attempt in 1 2 3; do
+            make download -j"$(nproc)" && break
+            [[ $attempt -lt 3 ]] || { echo "::error::make download failed 3 times"; exit 1; }
+            sleep 10
+          done
+          echo "grew=$(( $(find dl -maxdepth 1 -type f | wc -l) > before ))" >>"$GITHUB_OUTPUT"
+
+      - name: Save sources
+        if: steps.download.outputs.grew == 1
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: openwrt/dl
+          key: dl-${{ github.run_id }}-${{ matrix.build }}
+
+      # ccache hashes neither the assembler nor cc1, so the key covers every
+      # toolchain input; a change there starts from an empty cache.
+      - name: Compute ccache key
+        id: ccache
+        run: |
+          set -euo pipefail
+          sum=$({
+            git -C openwrt rev-parse HEAD:toolchain
+            grep -E '^CONFIG_(BINUTILS|GCC|LIBC|MUSL|GLIBC|TARGET_OPTIMIZATION|USE_LTO|USE_MOLD)' openwrt/.config
+            gcc --version; as --version
+          } | sha256sum | cut -c1-16)
+          echo "prefix=ccache-$BUILD-$sum-" >>"$GITHUB_OUTPUT"
+
+      - name: Restore ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: openwrt/.ccache
+          key: ${{ steps.ccache.outputs.prefix }}${{ github.run_id }}
+          restore-keys: ${{ steps.ccache.outputs.prefix }}
+
+      - name: Build
+        id: make
+        working-directory: openwrt
+        env:
+          CCACHE_COMPILERCHECK: content
+          CCACHE_MAXSIZE: 3G
+        run: bash ../builder/scripts/build/make.sh
+
+      - name: Save ccache
+        if: always() && steps.ccache.outcome == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: openwrt/.ccache
+          key: ${{ steps.ccache.outputs.prefix }}${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Upload build logs
+        if: failure() && steps.make.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: logs-${{ matrix.build }}
+          path: openwrt/logs
+          retention-days: 3
+          if-no-files-found: ignore
+
+      - name: Fetch the previous release's image report
+        run: |
+          set -euo pipefail
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq "[.[] | select(.draft | not) | select(.tag_name | startswith(\"$BUILD-main-\"))][0].tag_name // empty")
+          if [[ -n "$tag" ]]; then
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern image-report.json --output previous-image-report.json || true
+          fi
+
+      - name: Check the image
+        run: bash builder/scripts/check/image.sh "$BUILD" openwrt previous-image-report.json
+
+      - name: Collect release assets
+        run: bash builder/scripts/build/collect.sh "$BUILD" openwrt release/assets
+
+      # Attestations need a public repository on GitHub's free plan.
+      - name: Attest build provenance
+        if: github.event.repository.private == false
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+        with:
+          subject-path: release/assets/*
+
+      - name: Publish pre-release
+        run: |
+          set -euo pipefail
+          tag="$BUILD-main-$(date -u +%Y%m%dT%H%M%SZ)-$GITHUB_RUN_ID"
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease --title "$BUILD main $(date -u +%F)" \
+            --notes-file release/release-notes.md release/assets/* ||
+            { gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true; exit 1; }
+          {
+            echo "## $BUILD"
+            echo "- release: $tag"
+            jq -r '"- image: \(.image) \(.size_mib) MiB (limit \(.limit_mib // "none"))"' openwrt/.myusen/image-report.json
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Prune old pre-releases
+        run: bash builder/scripts/build/prune.sh "$BUILD-main-" 3

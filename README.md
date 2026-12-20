@@ -1,0 +1,65 @@
+# myusen
+
+OpenWrt のイメージを機種・役割ごとに組み立てるビルダー。新しいカーネル・ドライバ・NSS・パッケージを、関門を通した上でなるべく早く取り込むことを目指す。設計は [DESIGN.md](DESIGN.md)。
+
+無保証・自己責任。問い合わせへの対応は気分次第。
+
+## 対象
+
+| ビルド | 機種 | ソースツリー |
+| --- | --- | --- |
+| `buffalo_wxr-5950ax12-router` | Buffalo WXR-5950AX12(qualcommax/ipq807x) | ppe-nss フォーク(NSS Wi-Fi オフロード、PPE、カーネル 7.x) |
+| `buffalo_wxr-1900dhp2-wired_router` | Buffalo WXR-1900DHP2(bcm53xx/generic、有線専用) | OpenWrt main(DHP2 の機種定義は試作) |
+
+イメージは sysupgrade 用だけ。WXR-1900DHP2 の機種定義は実機での確認前の試作。
+
+## 構成
+
+```text
+features/<機能>/      config 断片(config)、パッケージ指定(packages.txt)、overlay(files/)、パッチ(patches/)
+devices/<機種>/       ターゲット・ソースツリー・イメージの上限(device.conf)、機種の config、TESTING.md
+builds/<機種>-<役割>/ 使う機能の並び(build.conf)と入力の SHA(pins-main.json)
+ledger/               先行取り込みの台帳(ledger.yaml)
+scripts/              ビルド・確認・台帳のスクリプト
+```
+
+- packages.txt: 1 行に 1 パッケージ。`name` はイメージに組み込み(`=y`)、`name=m` は APK だけ作る(測ってから決めるもの)。
+- 機能どうしで同じシンボルに違う値を指定すると、合成の時点で止まる。defconfig が要求を落とした場合も止まる。
+- 入力(ソースツリーと全 feed)はコミット SHA で固定する。
+
+## ビルド
+
+GitHub Actions の `Build` を手動で起動する(入力 `build` を空にすると全部)。成果物は pre-release に付く: sysupgrade イメージ、initramfs イメージ、manifest、sha256sums、pins-used.json、image-report.json、freshness.json、kmod フィード(`kmod-feed.tar.zst`)、バイナリのライセンス文。
+
+手元では、pins-main.json の SHA で OpenWrt ツリーを取り出してから:
+
+```sh
+scripts/build/prepare.sh buffalo_wxr-5950ax12-router /path/to/openwrt
+scripts/check/config.sh /path/to/openwrt/.myusen/requested.tsv /path/to/openwrt/.config
+make -C /path/to/openwrt -j"$(nproc)"
+scripts/check/image.sh buffalo_wxr-5950ax12-router /path/to/openwrt
+```
+
+`Compare` ワークフローは、あるビルドの最新イメージと上流ビルダーの同じ機種のイメージを比べる(サイズ、カーネルの版、パッケージの差、初回起動スクリプト)。
+
+## 上流の監視
+
+`Watch` ワークフローが毎日、固定した各ツリー・feed と上流ビルダー・カーネルの版を上流の先端と比べ、変わったパスを S(セキュリティ)/B(当方に効く修正)/R(挙動要確認)/N(他機種のみ)に分けて 1 つの Issue にまとめる。S と OpenWrt のセキュリティ勧告は非公開の宛先(変数 `WATCH_PRIVATE_REPO`)にだけ出す。台帳の行は、上流に入ったこと(PR のマージ、パッチの逆適用)が分かれば自動で閉じる。
+
+## 再配布に条件があるバイナリ
+
+次の Qualcomm のバイナリはこのリポジトリに含めず、ビルド時に取り込み元から取得する。イメージに入るものは、ライセンス文を各リリースの `binary-licenses.tar.zst` に添付する。
+
+- NSS ファームウェア(nss-packages の `nss-firmware`)
+- ath11k の Wi-Fi ファームウェア(IPQ8074)
+- 機種ごとの Wi-Fi 較正データ(`ipq-wifi-buffalo_wxr-5950ax12`)
+
+## ライセンス
+
+- 自作のスクリプトと設定: MIT([LICENSE](LICENSE))。
+- パッチと、上流から写した overlay: GPL-2.0([LICENSES/GPL-2.0](LICENSES/GPL-2.0))。写した元は各ディレクトリの `SOURCE` やパッチの見出しに書く。
+
+## 謝辞
+
+- [OpenWrt](https://openwrt.org/)
+- Julius Bairaktaris さんの [openwrt-ppe-nss](https://github.com/JuliusBairaktaris/openwrt-ppe-nss)、[nss-packages](https://github.com/JuliusBairaktaris/nss-packages)、[Qualcommax_NSS_Builder](https://github.com/JuliusBairaktaris/Qualcommax_NSS_Builder)、[luci](https://github.com/JuliusBairaktaris/luci) の luci-app-ppe-qos

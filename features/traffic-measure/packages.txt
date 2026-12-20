@@ -1,0 +1,2 @@
+nlbwmon=m
+luci-app-nlbwmon=m

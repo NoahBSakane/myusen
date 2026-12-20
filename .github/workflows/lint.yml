@@ -1,0 +1,59 @@
+name: Checks
+
+# The CI checks that need no build (DESIGN §7, §2): actionlint, shellcheck,
+# yamllint, the script tests and the ledger. One job, so a push costs one
+# runner start.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Lint and tests
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install tools
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=5 update || true
+          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends shellcheck yamllint jq python3-yaml squashfs-tools
+
+      - name: actionlint
+        run: |
+          set -euo pipefail
+          # Pinned to the commit v1.7.7 points at, with its hash: the script is
+          # run, so a moving ref would let anyone who lands on its main run
+          # code in this CI.
+          curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/03d0035246f3e81f36aed592ffb4bebf33a03106/scripts/download-actionlint.bash \
+            -o "$RUNNER_TEMP/download-actionlint.bash"
+          echo "221d1d16c03e4e4fcd867de34104e8d479bdce20ccdfa553b9a5c0dc29bf6af2  $RUNNER_TEMP/download-actionlint.bash" | sha256sum -c -
+          (cd "$RUNNER_TEMP" && bash download-actionlint.bash 1.7.7)
+          "$RUNNER_TEMP/actionlint" -color
+
+      - name: shellcheck
+        run: |
+          set -euo pipefail
+          shellcheck -x scripts/*/*.sh
+          # Files that run on the router, in busybox ash.
+          mapfile -t router < <(find features/*/files devices/*/files -type f \( -path '*/uci-defaults/*' -o -name '*.sh' -o -path '*/init.d/*' \) 2>/dev/null)
+          ((${#router[@]} == 0)) || shellcheck -s sh -e SC1090,SC1091,SC3043 "${router[@]}"
+
+      - name: yamllint
+        run: |
+          yamllint -d "{extends: default, rules: {line-length: disable, document-start: disable, truthy: {check-keys: false}}}" .github/ ledger/
+
+      - name: Script tests
+        run: bash scripts/tests/run.sh
+
+      - name: Ledger
+        run: python3 scripts/ledger/ledger.py validate

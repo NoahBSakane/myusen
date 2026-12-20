@@ -1,0 +1,10 @@
+iperf3
+htop
+tcpdump-mini
+# ethtool-full rather than ethtool: the two conflict, and ppe-offload needs -full.
+ethtool-full
+conntrack
+mtr-nojson
+bind-dig
+curl
+ca-bundle

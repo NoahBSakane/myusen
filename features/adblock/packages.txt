@@ -1,0 +1,12 @@
+adblock-fast
+luci-app-adblock-fast
+gawk
+grep
+sed
+coreutils-sort
+# The router fetches the shared adblock settings itself with git over SSH,
+# using its own key. A package added after flashing is gone after the next
+# sysupgrade, so these are in the image. openssh-client is git's ssh
+# (dropbear is not built).
+git
+openssh-client

@@ -1,0 +1,80 @@
+# Compare our newest image of a build with the upstream builder's image of
+# the same device (DESIGN §5-8). The report goes to the step summary, to a
+# notice on the run and to an artifact.
+name: Compare
+
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: Build to compare (builds/<name>)
+        default: buffalo_wxr-5950ax12-router
+      upstream_repo:
+        description: Repository with the image to compare against
+        default: JuliusBairaktaris/Qualcommax_NSS_Builder
+      upstream_tag:
+        description: Release tag there (empty = latest)
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BUILD: ${{ inputs.build }}
+      UPSTREAM_REPO: ${{ inputs.upstream_repo }}
+      UPSTREAM_TAG: ${{ inputs.upstream_tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends squashfs-tools
+
+      - name: Download both images
+        run: |
+          set -euo pipefail
+          source scripts/lib/common.sh
+          glob="$(conf::get "devices/$(conf::get "builds/$BUILD/build.conf" DEVICE)/device.conf" IMAGE_GLOB)"
+          ours="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq "[.[] | select(.tag_name | startswith(\"$BUILD-main-\"))] | sort_by(.created_at) | last | .tag_name")"
+          [[ -n "$ours" && "$ours" != null ]] || log::die "no release of $BUILD yet"
+          mkdir -p ours theirs
+          gh release download "$ours" -R "$GITHUB_REPOSITORY" -D ours -p "$glob"
+          if [[ -n "$UPSTREAM_TAG" ]]; then
+            gh release download "$UPSTREAM_TAG" -R "$UPSTREAM_REPO" -D theirs -p "$glob"
+          else
+            gh release download -R "$UPSTREAM_REPO" -D theirs -p "$glob"
+          fi
+          echo "OURS_TAG=$ours" >>"$GITHUB_ENV"
+
+      - name: Compare
+        run: |
+          set -euo pipefail
+          {
+            echo "自前: $OURS_TAG / 上流: $UPSTREAM_REPO ${UPSTREAM_TAG:-latest}"
+            echo
+            scripts/check/compare.sh ours/* theirs/*
+          } >report.md
+          cat report.md >>"$GITHUB_STEP_SUMMARY"
+          # One notice carries the whole report, so it can be read from the run's annotations.
+          msg="$(sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g' report.md)"
+          echo "::notice title=compare $BUILD::$msg"
+
+      - name: Upload the report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: compare-${{ inputs.build }}
+          path: report.md
+          retention-days: 30

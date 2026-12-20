@@ -1,0 +1,6 @@
+# macOS
+.DS_Store
+._*
+
+# 作業の引き継ぎ・委譲の記録(コミットしない)
+.agent-handoff/

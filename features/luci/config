@@ -1,0 +1,4 @@
+# Attended sysupgrade fetches images from the OpenWrt servers, which do not
+# build these images.
+CONFIG_PACKAGE_luci-app-attendedsysupgrade=n
+CONFIG_PACKAGE_attendedsysupgrade-common=n

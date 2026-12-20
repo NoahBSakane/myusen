@@ -1,0 +1,4 @@
+msmtp
+openssl-util
+coreutils-date
+curl

@@ -1,0 +1,71 @@
+# Ledger of everything borrowed ahead of OpenWrt main (DESIGN §3).
+# One entry per borrowing. scripts/ledger/ledger.py validates this file and
+# renders the table; an entry whose patches reverse-apply (prepare.sh records
+# them as "merged") or whose upstream_check says merged can be closed.
+#
+# Fields:
+#   id            short name (`-` between fields, `_` for a space)
+#   tier          0-4 as in DESIGN §2, or "own" for a change of our own
+#   kind          tree | feed | patch | config | device
+#   source        where it comes from: repo, ref and, for a patch, its path here
+#   used_by       builds/ that carry it
+#   reason        why it is in
+#   upstream      what is known about it reaching OpenWrt main
+#   upstream_check  how the watch tells it has landed (pr: URL, or patch: path)
+#   drop_when     the condition under which it is removed
+#   status        open | closed
+#   closed, closed_reason  date and reason, set when it is closed (the watch
+#                 closes landed entries with scripts/ledger/ledger.py close)
+#   opened        date it came in
+entries:
+  - id: ppe_nss-tree
+    tier: 2
+    kind: tree
+    source:
+      repo: https://github.com/JuliusBairaktaris/openwrt-ppe-nss
+      ref: ppe-nss
+    used_by: [buffalo_wxr-5950ax12-router]
+    reason: NSS Wi-Fi offload, SQM offload into the PPE and kernel 7.x for the WXR-5950AX12 come only from this fork.
+    upstream: Wired PPE/EDMA is in OpenWrt main since 2026; the NSS Wi-Fi offload and kernel 7.3 are not.
+    upstream_check: manual
+    drop_when: OpenWrt main carries NSS Wi-Fi offload and SQM offload for ipq807x, or the fork stops (then move to another NSS tree).
+    status: open
+    opened: 2026-12-17
+  - id: nss_packages-feed
+    tier: 2
+    kind: feed
+    source:
+      repo: https://github.com/JuliusBairaktaris/nss-packages
+      ref: ppe-nss
+    used_by: [buffalo_wxr-5950ax12-router]
+    reason: NSS firmware and nss-wifi-drv for the ppe-nss tree.
+    upstream: Not planned for OpenWrt (vendor firmware).
+    upstream_check: manual
+    drop_when: The ppe-nss tree is dropped.
+    status: open
+    opened: 2026-12-17
+  - id: luci-qca_ppe_qos
+    tier: 1
+    kind: feed
+    source:
+      repo: https://github.com/JuliusBairaktaris/luci
+      ref: luci-app-ppe-qos
+    used_by: [buffalo_wxr-5950ax12-router]
+    reason: luci-app-qca-ppe-qos (the LuCI page for SQM offload into the PPE) exists only in this luci fork; it replaces the luci feed.
+    upstream: Proposed as openwrt/luci PR 8965.
+    upstream_check: "pr: https://github.com/openwrt/luci/pull/8965"
+    drop_when: PR 8965 is merged; the luci feed goes back to openwrt/luci.
+    status: open
+    opened: 2026-12-17
+  - id: wxr_1900dhp2-device
+    tier: own
+    kind: device
+    source:
+      patch: devices/buffalo_wxr-1900dhp2/patches/tree/0001-bcm53xx-add-Buffalo-WXR-1900DHP2.patch
+    used_by: [buffalo_wxr-1900dhp2-wired_router]
+    reason: OpenWrt has only the WXR-1900DHP; the DHP2 definition starts from it and is worked out on the device.
+    upstream: To be sent to OpenWrt once it works on the device.
+    upstream_check: "patch: devices/buffalo_wxr-1900dhp2/patches/tree/0001-bcm53xx-add-Buffalo-WXR-1900DHP2.patch"
+    drop_when: OpenWrt main has a buffalo_wxr-1900dhp2 device (the patch reverse-applies or the device exists).
+    status: open
+    opened: 2026-12-17

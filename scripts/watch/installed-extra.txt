@@ -1,0 +1,11 @@
+# Packages every image carries without a feature naming them (base system).
+# The watch adds these to the names from the latest release manifests, or to
+# the composed package lists when no release exists yet.
+base-files
+dnsmasq
+netifd
+procd
+hostapd-common
+firewall4
+odhcpd-ipv6only
+kernel
