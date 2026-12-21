@@ -1,0 +1,101 @@
+{
+  "schema": 1,
+  "checked_at": "2026-12-21T00:09:01Z",
+  "digest": "cdbd87753423de84d66c30b98065759a577425468abd440026a52de83cb39b60",
+  "snapshot": {
+    "sources": {
+      "JuliusBairaktaris/luci@luci-app-ppe-qos": {
+        "head": "f097decc5cf848c81b28db5ffd3f1470847d0004",
+        "full_name": "JuliusBairaktaris/luci",
+        "archived": false
+      },
+      "JuliusBairaktaris/nss-packages@ppe-nss": {
+        "head": "1f60d7e9409930bbd298eae1831c5b76d21eb1d2",
+        "full_name": "JuliusBairaktaris/nss-packages",
+        "archived": false
+      },
+      "JuliusBairaktaris/openwrt-ppe-nss@ppe-nss": {
+        "head": "276a87d5943f29b15802405b836eadd11101ab24",
+        "full_name": "JuliusBairaktaris/openwrt-ppe-nss",
+        "archived": false
+      },
+      "openwrt/luci@master": {
+        "head": "357a6d4fcd0d9d4dddf75ade177e8756d01c2493",
+        "full_name": "openwrt/luci",
+        "archived": false
+      },
+      "openwrt/openwrt@main": {
+        "head": "56161168d7f28346aaa11e87ee225c27f3d1a9c2",
+        "full_name": "openwrt/openwrt",
+        "archived": false
+      },
+      "openwrt/packages@master": {
+        "head": "d8be63e2a51dd803886486011e8b2a98a50c4c6a",
+        "full_name": "openwrt/packages",
+        "archived": false
+      },
+      "openwrt/routing@master": {
+        "head": "ea8633da9c461a9bdc62a0323439d31180762e03",
+        "full_name": "openwrt/routing",
+        "archived": false
+      },
+      "openwrt/telephony@master": {
+        "head": "06feffc2c154993f555b43756ef7db6dd7e58225",
+        "full_name": "openwrt/telephony",
+        "archived": false
+      },
+      "openwrt/video@master": {
+        "head": "55ed35b106afe87ce287fc5362509460d395a80f",
+        "full_name": "openwrt/video",
+        "archived": false
+      },
+      "JuliusBairaktaris/Qualcommax_NSS_Builder@main": {
+        "head": "5173e03eaeda2d3f13f2993325d79b0761121fbf",
+        "full_name": "JuliusBairaktaris/Qualcommax_NSS_Builder",
+        "archived": false
+      },
+      "torvalds/linux@tags": {
+        "tag": "v7.4-rc7"
+      }
+    },
+    "ledger": {
+      "pr:luci-qca_ppe_qos": {
+        "pr": {
+          "merged": false,
+          "state": "open"
+        }
+      },
+      "patch:wxr_1900dhp2-device": {
+        "patch": "applies"
+      }
+    },
+    "ghsa": {
+      "GHSA-mj72-jhc6-x82j": "2026-12-19T21:52:59Z",
+      "GHSA-w2jm-pvcf-5gwp": "2026-12-19T21:56:25Z",
+      "GHSA-prm4-4v9v-r56r": "2026-12-19T21:41:07Z",
+      "GHSA-43f3-wqwg-9588": "2026-12-19T21:54:31Z",
+      "GHSA-r2w2-q7cw-cfp2": "2026-12-13T17:58:33Z",
+      "GHSA-8f8g-5c8x-8mhh": "2026-12-13T21:35:00Z",
+      "GHSA-mq4v-mf82-24rr": "2026-12-13T21:36:52Z",
+      "GHSA-r59q-rcp6-w5j2": "2026-12-13T18:07:58Z",
+      "GHSA-78g5-4g76-r6jh": "2026-12-13T18:33:26Z",
+      "GHSA-fc92-h6gc-rjjx": "2026-12-13T18:16:12Z",
+      "GHSA-j2f2-273j-r86h": "2026-12-13T18:26:08Z",
+      "GHSA-3367-p84m-h68p": "2026-12-19T21:45:42Z",
+      "GHSA-hrc2-34cc-g8m5": "2026-12-19T21:33:41Z",
+      "GHSA-q5gr-86pq-vvwr": "2026-12-13T17:22:57Z",
+      "GHSA-wvhq-qmwj-grj2": "2026-12-13T18:40:34Z",
+      "GHSA-jw5r-xhf5-2xcq": "2026-07-14T22:50:30Z",
+      "GHSA-hhmc-92hw-535f": "2026-07-14T22:51:15Z",
+      "GHSA-9558-77jp-g3fw": "2026-06-29T22:56:21Z",
+      "GHSA-jw28-hxcm-j934": "2026-03-19T16:36:55Z",
+      "GHSA-rcc6-v4r6-gj4m": "2026-03-19T17:29:32Z",
+      "GHSA-mpgh-v658-jqv5": "2026-03-19T17:29:49Z",
+      "GHSA-7c3j-f7w2-p8f6": "2026-03-19T17:30:08Z",
+      "GHSA-cp32-65v4-cp73": "2025-10-22T09:34:32Z",
+      "GHSA-h427-frpr-7cqr": "2025-10-22T09:34:35Z"
+    }
+  },
+  "public_issue": 2,
+  "private_issue": null
+}
