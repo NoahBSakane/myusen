@@ -54,7 +54,7 @@ timeout "$TIMEOUT" qemu-system-aarch64 -M virt -cpu cortex-a57 -smp 2 -m 512 "${
   -display none -monitor none -serial "file:$OUT/console.log" -no-reboot \
   -kernel "${kernels[0]}" -append "root=/dev/vda rootwait console=ttyAMA0" \
   -drive "file=$OUT/rootfs.img,format=raw,if=virtio" \
-  -nic user,model=virtio-net-pci,romfile= </dev/null 2>"$OUT/qemu.log" || rc=$?
+  -netdev user,id=n0 -device virtio-net-pci,netdev=n0,romfile= </dev/null 2>"$OUT/qemu.log" || rc=$?
 ((rc == 124)) && log::warn "QEMU did not power off within ${TIMEOUT}s"
 ((rc == 0 || rc == 124)) || log::warn "QEMU exited with $rc: $(tail -n 3 "$OUT/qemu.log" | tr '\n' ' ')"
 
