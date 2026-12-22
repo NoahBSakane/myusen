@@ -54,8 +54,9 @@ timeout "$TIMEOUT" qemu-system-aarch64 -M virt -cpu cortex-a57 -smp 2 -m 512 "${
   -display none -monitor none -serial "file:$OUT/console.log" -no-reboot \
   -kernel "${kernels[0]}" -append "root=/dev/vda rootwait console=ttyAMA0" \
   -drive "file=$OUT/rootfs.img,format=raw,if=virtio" \
-  -nic user,model=virtio-net-pci </dev/null || rc=$?
+  -nic user,model=virtio-net-pci,romfile= </dev/null 2>"$OUT/qemu.log" || rc=$?
 ((rc == 124)) && log::warn "QEMU did not power off within ${TIMEOUT}s"
+((rc == 0 || rc == 124)) || log::warn "QEMU exited with $rc: $(tail -n 3 "$OUT/qemu.log" | tr '\n' ' ')"
 
 tr -d '\r' <"$OUT/console.log" | grep -o 'MYUSEN-QEMU: .*' >"$OUT/results.txt" || true
 version="$(sed -n 's/^MYUSEN-QEMU: start //p' "$OUT/results.txt" | head -n1)"
@@ -73,6 +74,13 @@ grep -qx 'MYUSEN-QEMU: done' "$OUT/results.txt" && done_seen=true
   ((${#ng[@]} == 0)) || printf -- '- 不合格: `%s`\n' "${ng[@]}"
   grep '^MYUSEN-QEMU: skip ' "$OUT/results.txt" | sed 's/^MYUSEN-QEMU: skip /- 対象外: /' || true
   if ! $done_seen; then
+    if [[ -s "$OUT/qemu.log" ]]; then
+      echo "- QEMU のエラー出力:"
+      echo
+      echo '```'
+      tail -n 10 "$OUT/qemu.log"
+      echo '```'
+    fi
     echo "- 確認の最後まで届かなかった。コンソールの最後:"
     echo
     echo '```'

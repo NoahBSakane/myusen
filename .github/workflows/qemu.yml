@@ -79,5 +79,6 @@ jobs:
             out/report.md
             out/console.log
             out/imagebuilder.log
+            out/qemu.log
           if-no-files-found: ignore
           retention-days: 30
