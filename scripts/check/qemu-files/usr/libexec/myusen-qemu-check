@@ -1,0 +1,33 @@
+#!/bin/sh
+# Only in the QEMU test image (scripts/check/qemu.sh): check that the common
+# overlay (features/base-defaults) applied on the first boot. Each result is
+# one "MYUSEN-QEMU: ok|ng|skip <name>" line; "MYUSEN-QEMU: done" ends them.
+# SPDX-License-Identifier: MIT
+
+say() { echo "MYUSEN-QEMU: $*"; }
+check() {
+	name="$1"
+	shift
+	if "$@" >/dev/null 2>&1; then say "ok $name"; else say "ng $name"; fi
+}
+eq() { [ "$(uci -q get "$1")" = "$2" ]; }
+
+say "start $(. /etc/openwrt_release && echo "$DISTRIB_ID $DISTRIB_RELEASE $DISTRIB_REVISION")"
+check uci-defaults-all-ran sh -c '[ -z "$(ls -A /etc/uci-defaults 2>/dev/null)" ]'
+check qol-marker eq system.@system[0].qol_defaults 1
+check wan-zone-is-zone-1 eq firewall.@zone[1].name wan
+check wan-input-drop eq firewall.@zone[1].input DROP
+check bcp38-enabled eq bcp38.@bcp38[0].enabled 1
+check bcp38-on-wan eq bcp38.@bcp38[0].interface wan
+check ntp-server eq system.ntp.enable_server 1
+lan_ip=$(uci -q get network.lan.ipaddr)
+check dhcp-option-42 sh -c "uci -q get dhcp.lan.dhcp_option | tr ' ' '\n' | grep -qx '42,${lan_ip%%/*}'"
+if [ -f /etc/config/uhttpd ]; then
+	check https-redirect eq uhttpd.main.redirect_https 1
+else
+	say "skip https-redirect (no uhttpd in this image)"
+fi
+check firewall-rules-valid fw4 -q check
+check upgrade-hook-parses sh -n /lib/upgrade/keep-apk-conffiles.sh
+check sysupgrade-list sysupgrade -l
+say done

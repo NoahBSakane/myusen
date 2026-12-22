@@ -45,7 +45,7 @@ jobs:
           set -euo pipefail
           shellcheck -x scripts/*/*.sh
           # Files that run on the router, in busybox ash.
-          mapfile -t router < <(find features/*/files devices/*/files -type f \( -path '*/uci-defaults/*' -o -name '*.sh' -o -path '*/init.d/*' \) 2>/dev/null)
+          mapfile -t router < <(find features/*/files devices/*/files scripts/check/qemu-files -type f \( -path '*/uci-defaults/*' -o -name '*.sh' -o -path '*/init.d/*' \) 2>/dev/null)
           ((${#router[@]} == 0)) || shellcheck -s sh -e SC1090,SC1091,SC3043 "${router[@]}"
 
       - name: yamllint

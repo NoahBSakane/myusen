@@ -1,0 +1,4 @@
+# Only in the QEMU test image (scripts/check/qemu.sh), never in a real one:
+# once the boot has finished, run the overlay checks and power off.
+(sleep 5; /usr/libexec/myusen-qemu-check >/dev/console 2>&1; poweroff) &
+exit 0
