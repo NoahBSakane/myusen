@@ -24,7 +24,10 @@ unpack() {
   root="$(find "$d/tar" -type f -name root | head -n1)"
   kernel="$(find "$d/tar" -type f -name kernel | head -n1)"
   [[ -n "$root" ]] || log::die "$img: no root in the sysupgrade tar"
-  unsquashfs -q -no-xattrs -d "$d/rootfs" "$root" >/dev/null
+  # Only the parts the report reads: a full extraction fails as a normal user
+  # on the device nodes in /dev.
+  unsquashfs -q -no-xattrs -d "$d/rootfs" "$root" \
+    lib/modules lib/apk/db usr/lib/opkg etc/uci-defaults >/dev/null
   stat -c %s "$img" >"$d/image.size"
   stat -c %s "$root" >"$d/root.size"
   if [[ -n "$kernel" ]]; then stat -c %s "$kernel"; else echo 0; fi >"$d/kernel.size"
