@@ -1,0 +1,112 @@
+name: Pages
+
+# The site https://noahbsakane.github.io/myusen/ (DESIGN §9): the current
+# sealed, main and lab image of every build, and the kmod feeds. It is made
+# anew from the releases of this repository and of umusen, so nothing is kept
+# in git. The daily run is there for umusen, whose builds cannot start a
+# workflow here; it deploys only when the releases have changed.
+on:
+  workflow_run:
+    workflows: [Build]
+    types: [completed]
+  push:
+    branches: [main]
+    paths: [scripts/pages/**, scripts/lib/**, .github/workflows/pages.yml, builds/*/build.conf, devices/*/device.conf]
+  pull_request:
+    paths: [scripts/pages/**, .github/workflows/pages.yml]
+  schedule:
+    - cron: '50 20 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages-${{ github.event_name == 'pull_request' && github.ref || 'site' }}
+  cancel-in-progress: false
+
+env:
+  SITE_URL: https://noahbsakane.github.io/myusen
+
+jobs:
+  site:
+    name: Assemble the site
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    outputs:
+      deploy: ${{ steps.decide.outputs.deploy }}
+      sums: ${{ steps.assemble.outputs.sums }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends jq zstd
+
+      - name: List the releases
+        run: scripts/pages/releases.sh "$GITHUB_REPOSITORY" NoahBSakane/umusen >index.json
+
+      - name: Decide
+        id: decide
+        run: |
+          set -euo pipefail
+          assemble=true deploy=true
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            deploy=false
+          elif [[ "$(gh api "repos/$GITHUB_REPOSITORY" --jq .has_pages)" != true ]]; then
+            echo "::notice::GitHub Pages is not enabled for this repository; the site is only assembled"
+            deploy=false
+          elif [[ "$GITHUB_EVENT_NAME" == schedule ]] &&
+            curl -fsSL "$SITE_URL/index.json?v=$GITHUB_RUN_ID" -o live.json && cmp -s live.json index.json; then
+            echo "nothing has changed since the last deployment"
+            assemble=false deploy=false
+          fi
+          printf 'assemble=%s\ndeploy=%s\n' "$assemble" "$deploy" >>"$GITHUB_OUTPUT"
+
+      - name: Assemble
+        id: assemble
+        if: steps.decide.outputs.assemble == 'true'
+        run: |
+          set -euo pipefail
+          scripts/pages/site.sh index.json site "$SITE_URL"
+          echo "sums=$(sha256sum site/sha256sums | cut -d' ' -f1)" >>"$GITHUB_OUTPUT"
+
+      - name: Upload the site
+        if: steps.decide.outputs.deploy == 'true'
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf  # v5.0.1
+        with:
+          path: site
+
+  deploy:
+    name: Deploy
+    needs: site
+    if: needs.site.outputs.deploy == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check what the site serves
+        env:
+          SUMS: ${{ needs.site.outputs.sums }}
+        run: scripts/pages/verify.sh "$SITE_URL" "$SUMS"

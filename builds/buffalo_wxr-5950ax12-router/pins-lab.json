@@ -1,0 +1,8 @@
+{
+  "tree": {"name": "ppe-nss", "repo": "https://github.com/JuliusBairaktaris/openwrt-ppe-nss.git", "ref": "ppe-nss", "sha": "276a87d5943f29b15802405b836eadd11101ab24"},
+  "shared": ["_shared/feeds-openwrt.json"],
+  "feeds": [
+    {"name": "luci", "repo": "https://github.com/JuliusBairaktaris/luci.git", "ref": "luci-app-ppe-qos", "sha": "f097decc5cf848c81b28db5ffd3f1470847d0004"},
+    {"name": "nss", "repo": "https://github.com/JuliusBairaktaris/nss-packages.git", "ref": "ppe-nss", "sha": "1f60d7e9409930bbd298eae1831c5b76d21eb1d2"}
+  ]
+}

@@ -21,7 +21,7 @@ OpenWrt のイメージを機種・役割ごとに組み立てるビルダー。
 ```text
 features/<機能>/      config 断片(config)、パッケージ指定(packages.txt)、overlay(files/)、パッチ(patches/)
 devices/<機種>/       ターゲット・ソースツリー・イメージの上限(device.conf)、機種の config、TESTING.md
-builds/<機種>-<役割>/ 使う機能の並び(build.conf)と入力の SHA(pins-main.json)
+builds/<機種>-<役割>/ 使う機能の並び(build.conf)と入力の SHA(pins-main.json、lab は pins-lab.json)
 ledger/               先行取り込みの台帳(ledger.yaml)
 scripts/              ビルド・確認・台帳のスクリプト
 ```
@@ -44,6 +44,22 @@ scripts/check/image.sh buffalo_wxr-5950ax12-router /path/to/openwrt
 ```
 
 `Compare` ワークフローは、あるビルドの最新イメージと上流ビルダーの同じ機種のイメージを比べる(サイズ、カーネルの版、パッケージの差、初回起動スクリプト)。
+
+## 配布
+
+今の版は一覧ページで選べる: https://noahbsakane.github.io/myusen/
+
+| チャンネル | 置き場 | 残す版 |
+| --- | --- | --- |
+| sealed | このリポジトリの Releases | 3 |
+| main | このリポジトリの pre-release | 3 |
+| lab(試験中) | https://github.com/NoahBSakane/umusen の Releases | 3 |
+
+`Pages` ワークフローが、両方の Releases から一覧ページと kmod フィードを組み立てて GitHub Pages に出す。動くのは `Build` の後と、毎日 1 回(変化が無ければ何もしない)。Pages は 1 GB までなので、フィードは各チャンネルの最新の版から順に、入る分だけ載せる。載らない分は Releases の `kmod-feed.tar.zst` にある。
+
+カーネルモジュールは、ルーターの上で、入っている版のフィードを指定して足す(コマンドは一覧ページにある)。
+
+lab は `builds/<機種>-<役割>/pins-lab.json` があるビルドだけ。`umusen` がこのリポジトリの `Build` を呼び出して組み、自分の Releases に置く。lab のイメージは固定の署名鍵を使わず、ビルドごとの鍵で署名する。
 
 ## 上流の監視
 

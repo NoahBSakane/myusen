@@ -264,6 +264,82 @@ if out="$("$SRC/scripts/check/compare.sh" "$t/ours.bin" "$t/theirs.bin" 2>&1)" \
 else ng "compare: packages, versions and kernel" "$out"; fi
 rm -rf "$t"
 
+# --- plan -----------------------------------------------------------------
+r="$(fixture)"
+mkdir -p "$r/builds/b2"
+printf 'DEVICE=dev\nFEATURES=a\n' >"$r/builds/b2/build.conf"
+cp "$r/builds/b1/pins-main.json" "$r/builds/b2/pins-main.json"
+cp "$r/builds/b1/pins-main.json" "$r/builds/b2/pins-lab.json"
+if [[ "$("$r/scripts/build/plan.sh")" == 'builds=["b1","b2"]' && "$("$r/scripts/build/plan.sh" "" lab)" == 'builds=["b2"]' ]]; then
+  ok "plan: only the builds with pins for the channel"
+else ng "plan: only the builds with pins for the channel"; fi
+if "$r/scripts/build/plan.sh" b1 lab >/dev/null 2>&1; then ng "plan: a build without pins for the channel fails"
+else ok "plan: a build without pins for the channel fails"; fi
+rm -rf "$r"
+
+# --- pages ----------------------------------------------------------------
+# Two repositories behind a fake gh; the assets are file:// URLs. o/src has two
+# main releases of b1 (and one of a build that is gone), o/lab has one lab
+# release, o/gone does not exist.
+r="$(fixture)"
+printf 'DESCRIPTION=Dev <1>\nNOTE=trial\n' >>"$r/devices/dev/device.conf"
+mkdir -p "$r/fakebin" "$r/as/packages" "$r/api"
+printf 'index' >"$r/as/packages/packages.adb"
+printf 'k' >"$r/as/packages/kernel-1~ab-r1.apk"
+tar -C "$r/as" -cf - packages | zstd -q -o "$r/as/kmod-feed.tar.zst"
+printf '{"image":"dev.bin","size_mib":1.5,"limit_mib":40}\n' >"$r/as/image-report.json"
+printf '{"tree":{"name":"t1","repo":"https://e/t1.git","ref":"m","sha":"%s","commit_time":"2026-12-01T00:00:00+01:00"},"versions":{"kernel":"6.1~ab-r1"}}\n' "$SHA_A" >"$r/as/freshness.json"
+jq '. + {builder: {repo: "o/src", sha: "'"$SHA_B"'"}}' "$r/as/freshness.json" >"$r/as/lab.json"
+feed_sha="$(sha256sum "$r/as/kmod-feed.tar.zst" | cut -d' ' -f1)"
+mkrel() { # TAG FRESHNESS_FILE
+  jq -cn --arg t "$1" --arg f "file://$r/as/$2" --arg d "file://$r/as" --arg sha "$feed_sha" --arg target "$SHA_A" '
+    {tag_name: $t, draft: false, html_url: ("https://g/" + $t), target_commitish: $target, assets: [
+      {name: "freshness.json", size: 1, browser_download_url: $f},
+      {name: "image-report.json", size: 1, browser_download_url: ($d + "/image-report.json")},
+      {name: "dev.bin", size: 1, browser_download_url: "https://g/dev.bin", digest: "sha256:aa"},
+      {name: "kmod-feed.tar.zst", size: 1048576, browser_download_url: ($d + "/kmod-feed.tar.zst"), digest: ("sha256:" + $sha)}]}'
+}
+{ mkrel b1-main-20261201T000000Z-9 freshness.json; mkrel b1-main-20261202T000000Z-10 freshness.json
+  mkrel old-main-20261202T000000Z-11 freshness.json; } >"$r/api/o_src"
+mkrel b1-lab-20261203T160000Z-12 lab.json >"$r/api/o_lab"
+cat >"$r/fakebin/gh" <<GH
+#!/usr/bin/env bash
+repo="\$(sed -E 's#^repos/([^/]+)/([^/]+)/releases.*#\\1_\\2#' <<<"\$3")"
+[[ "\$repo" != o_down ]] || { echo "gh: Server Error (HTTP 502)" >&2; exit 1; }
+[[ -f "$r/api/\$repo" ]] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+cat "$r/api/\$repo"
+GH
+chmod +x "$r/fakebin/gh"
+rels() { PATH="$r/fakebin:$PATH" "$r/scripts/pages/releases.sh" "$@"; }
+if rels o/src o/lab o/gone >"$r/index.json" 2>"$r/err" && jq -e --arg a "$SHA_A" --arg b "$SHA_B" '
+    (.builds | length) == 1 and (.builds[0] | .title == "Dev <1>" and .note == "trial"
+      and (.channels.main | map(.tag)) == ["b1-main-20261202T000000Z-10", "b1-main-20261201T000000Z-9"]
+      and .channels.main[0].builder == {repo: "o/src", sha: $a}
+      and .channels.lab[0].builder == {repo: "o/src", sha: $b}
+      and .channels.sealed == [] and ([.channels[][].feed.on_pages] | all))' "$r/index.json" >/dev/null; then
+  ok "pages: releases of both repositories, newest first"
+else ng "pages: releases of both repositories, newest first" "$(cat "$r/err" "$r/index.json")"; fi
+if rels o/src o/down >/dev/null 2>&1; then ng "pages: an API failure stops"; else ok "pages: an API failure stops"; fi
+if PAGES_BUDGET_MIB=3 rels o/src o/lab 2>/dev/null | jq -e '.builds[0].channels | [.main[].feed.on_pages] == [true, false] and .lab[0].feed.on_pages' >/dev/null; then
+  ok "pages: over the budget the older feeds stay off the site"
+else ng "pages: over the budget the older feeds stay off the site"; fi
+if out="$("$r/scripts/pages/site.sh" "$r/index.json" "$r/site" https://s/x 2>&1)" \
+   && [[ "$(cat "$r/site/feeds/b1-lab-20261203T160000Z-12/packages.adb")" == index ]] \
+   && grep -q 'Dev &lt;1&gt;' "$r/site/index.html" && ! grep -q 'Dev <1>' "$r/site/index.html" \
+   && grep -q '>2026-12-04 01:00<' "$r/site/index.html" \
+   && grep -qF 'https://s/x/feeds/b1-main-20261202T000000Z-10/packages.adb kmod-' "$r/site/index.html"; then ok "pages: the site"
+else ng "pages: the site" "$out"; fi
+sums="$(sha256sum "$r/site/sha256sums" | cut -d' ' -f1)"
+if VERIFY_TRIES=1 "$r/scripts/pages/verify.sh" "file://$r/site" "$sums" >/dev/null 2>&1; then ok "pages: verify accepts the site"
+else ng "pages: verify accepts the site"; fi
+printf 'x' >>"$r/site/feeds/b1-lab-20261203T160000Z-12/packages.adb"
+if VERIFY_TRIES=1 "$r/scripts/pages/verify.sh" "file://$r/site" "$sums" >/dev/null 2>&1; then ng "pages: verify rejects a changed feed"
+else ok "pages: verify rejects a changed feed"; fi
+printf 'x' >>"$r/as/kmod-feed.tar.zst"
+if "$r/scripts/pages/site.sh" "$r/index.json" "$r/site2" https://s/x >/dev/null 2>&1; then ng "pages: a feed with another hash stops"
+else ok "pages: a feed with another hash stops"; fi
+rm -rf "$r"
+
 # --- the real builds compose ------------------------------------------
 for b in "$SRC"/builds/*/; do
   b="$(basename "$b")"; [[ "$b" == _* ]] && continue

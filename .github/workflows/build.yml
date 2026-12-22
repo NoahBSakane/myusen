@@ -3,6 +3,28 @@ name: Build
 # One image per builds/<device>-<role>/, each built, checked and released on
 # its own (DESIGN §3: main and sealed move per build). For now started by hand;
 # the daily build-on-change and the promotion to sealed come later.
+#
+# Started here it builds main. The lab channel is built by umusen, a public
+# repository that only holds the results: it calls this workflow, so its own
+# GITHUB_TOKEN publishes the releases there and no personal token is needed.
+# A caller:
+#
+#   on:
+#     workflow_dispatch:
+#       inputs:
+#         build: {type: string, default: ""}
+#   permissions:
+#     contents: write
+#     id-token: write
+#     attestations: write
+#   jobs:
+#     lab:
+#       uses: NoahBSakane/myusen/.github/workflows/build.yml@main
+#       with:
+#         build: ${{ inputs.build }}
+#
+# The fixed signing key stays in this repository: a lab image is signed with a
+# key of its own and trusts its own kmod feed only.
 on:
   workflow_dispatch:
     inputs:
@@ -10,12 +32,30 @@ on:
         description: builds/<name> to build (empty = every build)
         type: string
         default: ""
+  workflow_call:
+    inputs:
+      build:
+        description: builds/<name> to build (empty = every build that has pins for the channel)
+        type: string
+        default: ""
+      channel:
+        description: The channel to build (builds/<name>/pins-<channel>.json)
+        type: string
+        default: lab
+      builder_repo:
+        description: The repository that holds the builder
+        type: string
+        default: NoahBSakane/myusen
+      builder_ref:
+        description: Its branch
+        type: string
+        default: main
 
 permissions:
   contents: read
 
 concurrency:
-  group: build-${{ github.ref }}-${{ inputs.build || 'all' }}
+  group: build-${{ github.ref }}-${{ inputs.channel || 'main' }}-${{ inputs.build || 'all' }}
   cancel-in-progress: false
 
 jobs:
@@ -25,14 +65,23 @@ jobs:
     timeout-minutes: 5
     outputs:
       builds: ${{ steps.plan.outputs.builds }}
+      builder_sha: ${{ steps.plan.outputs.builder_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          repository: ${{ inputs.builder_repo || github.repository }}
+          ref: ${{ inputs.builder_ref || github.sha }}
           persist-credentials: false
+      # Every job of the run uses the commit found here, also when the
+      # builder's branch moves meanwhile.
       - id: plan
         env:
           WANT: ${{ inputs.build }}
-        run: bash scripts/build/plan.sh "$WANT" >>"$GITHUB_OUTPUT"
+          CHANNEL: ${{ inputs.channel || 'main' }}
+        run: |
+          set -euo pipefail
+          bash scripts/build/plan.sh "$WANT" "$CHANNEL" >>"$GITHUB_OUTPUT"
+          echo "builder_sha=$(git rev-parse HEAD)" >>"$GITHUB_OUTPUT"
 
   build:
     name: Build ${{ matrix.build }}
@@ -51,6 +100,9 @@ jobs:
         build: ${{ fromJSON(needs.plan.outputs.builds) }}
     env:
       BUILD: ${{ matrix.build }}
+      CHANNEL: ${{ inputs.channel || 'main' }}
+      BUILDER_REPO: ${{ inputs.builder_repo || github.repository }}
+      BUILDER_SHA: ${{ needs.plan.outputs.builder_sha }}
       GH_TOKEN: ${{ github.token }}
       REPO_PUBLIC: ${{ github.event.repository.private == false }}
     steps:
@@ -60,6 +112,8 @@ jobs:
       - name: Checkout builder
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          repository: ${{ env.BUILDER_REPO }}
+          ref: ${{ env.BUILDER_SHA }}
           path: builder
           persist-credentials: false
 
@@ -86,7 +140,7 @@ jobs:
         id: pins
         run: |
           set -euo pipefail
-          bash builder/scripts/build/pins.sh "$BUILD" >pins.json
+          bash builder/scripts/build/pins.sh "$BUILD" "$CHANNEL" >pins.json
           repo=$(jq -r '.tree.repo' pins.json)
           repo=${repo#https://github.com/}
           {
@@ -106,7 +160,7 @@ jobs:
           persist-credentials: false
 
       - name: Prepare the tree
-        run: bash builder/scripts/build/prepare.sh "$BUILD" openwrt
+        run: bash builder/scripts/build/prepare.sh "$BUILD" openwrt "$CHANNEL"
 
       - name: Check the configuration
         run: bash builder/scripts/check/config.sh openwrt/.myusen/requested.tsv openwrt/.config openwrt/.myusen/config-report.txt
@@ -216,7 +270,7 @@ jobs:
         run: |
           set -euo pipefail
           tag=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-            --jq "[.[] | select(.draft | not) | select(.tag_name | startswith(\"$BUILD-main-\"))][0].tag_name // empty")
+            --jq "[.[] | select(.draft | not) | .tag_name | select(startswith(\"$BUILD-$CHANNEL-\"))] | max // empty")
           if [[ -n "$tag" ]]; then
             gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern image-report.json --output previous-image-report.json || true
           fi
@@ -237,9 +291,11 @@ jobs:
       - name: Publish pre-release
         run: |
           set -euo pipefail
-          tag="$BUILD-main-$(date -u +%Y%m%dT%H%M%SZ)-$GITHUB_RUN_ID"
+          tag="$BUILD-$CHANNEL-$(date -u +%Y%m%dT%H%M%SZ)-$GITHUB_RUN_ID"
+          title="$BUILD $CHANNEL $(date -u +%F)"
+          [[ "$CHANNEL" != lab ]] || title="[試験中] $title"
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --prerelease --title "$BUILD main $(date -u +%F)" \
+            --prerelease --title "$title" \
             --notes-file release/release-notes.md release/assets/* ||
             { gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true; exit 1; }
           {
@@ -249,4 +305,4 @@ jobs:
           } >>"$GITHUB_STEP_SUMMARY"
 
       - name: Prune old pre-releases
-        run: bash builder/scripts/build/prune.sh "$BUILD-main-" 3
+        run: bash builder/scripts/build/prune.sh "$BUILD-$CHANNEL-" 3

@@ -22,6 +22,10 @@ DCONF="$ROOT/devices/$DEVICE/device.conf"
 META="$OPENWRT_DIR/.myusen"
 OUT="$OPENWRT_DIR/bin/targets/$(conf::require "$DCONF" TARGET)/$(conf::require "$DCONF" SUBTARGET)"
 PROFILE="$(conf::require "$DCONF" PROFILE)"
+CHANNEL="$(jq -r .channel "$META/pins-used.json")"
+# The builder's commit: not GITHUB_SHA when another repository calls the workflow.
+BUILDER_REPO="${BUILDER_REPO:-${GITHUB_REPOSITORY:-local}}"
+BUILDER_SHA="${BUILDER_SHA:-${GITHUB_SHA:-$(git -C "$ROOT" rev-parse HEAD)}}"
 
 mkdir -p "$DEST"
 DEST="$(cd -- "$DEST" && pwd)"  # the freshness part below runs in OPENWRT_DIR
@@ -96,7 +100,9 @@ jq -n --arg build "$BUILD" --arg built "$(date -u +%FT%TZ)" \
   --arg sha "$sha" --arg tip "$tip" --arg commit_time "$commit_time" --argjson age "$age_days" \
   --arg kernel "$(version kernel)" --arg base "$(version base-files)" \
   --arg nss_fw "$(awk '$1 ~ /^nss-firmware/ { print $1 " " $NF }' "${manifests[0]}" | paste -sd ';')" \
-  '{build: $build, built: $built,
+  --arg channel "$CHANNEL" --arg builder "$BUILDER_REPO" --arg builder_sha "$BUILDER_SHA" \
+  '{build: $build, channel: $channel, built: $built,
+    builder: {repo: $builder, sha: $builder_sha},
     tree: {name: $tree, repo: $repo, ref: $ref, sha: $sha, commit_time: $commit_time,
            branch_tip: $tip, at_tip: ($tip == $sha),
            age_days: $age},
@@ -107,8 +113,12 @@ jq -n --arg build "$BUILD" --arg built "$(date -u +%FT%TZ)" \
 
 # Release notes: the GPL source is the pinned SHAs (DESIGN §9).
 {
-  echo "## $BUILD"
+  echo "## $BUILD($CHANNEL)"
   echo
+  if [[ "$CHANNEL" == lab ]]; then
+    echo "**試験中。** 先行の取り込みを試す版で、動かないことがある。本番の実機には入れない。"
+    echo
+  fi
   conf::get "$(build::dir "$BUILD")/build.conf" DESCRIPTION
   echo
   echo "- イメージ: \`$(basename "${images[0]}")\`($(jq -r '.size_mib // "?"' "$META/image-report.json" 2>/dev/null) MiB$(jq -r 'if .limit_mib then "、上限 \(.limit_mib) MiB" else "" end' "$META/image-report.json" 2>/dev/null))"
@@ -118,7 +128,7 @@ jq -n --arg build "$BUILD" --arg built "$(date -u +%FT%TZ)" \
   echo "### ソース(GPL)"
   echo
   jq -r '"- \(.tree.name): \(.tree.repo) `\(.tree.sha)`", (.feeds[] | "- feed \(.name): \(.repo) `\(.sha)`")' "$META/pins-used.json"
-  echo "- ビルダー: ${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-local} \`${GITHUB_SHA:-$(git -C "$ROOT" rev-parse HEAD)}\`"
+  echo "- ビルダー: ${GITHUB_SERVER_URL:-https://github.com}/$BUILDER_REPO \`$BUILDER_SHA\`"
   echo
   echo "無保証・自己責任。"
 } >"$(dirname "$DEST")/release-notes.md"
