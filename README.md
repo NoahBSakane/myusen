@@ -10,8 +10,10 @@ OpenWrt のイメージを機種・役割ごとに組み立てるビルダー。
 | --- | --- | --- |
 | `buffalo_wxr-5950ax12-router` | Buffalo WXR-5950AX12(qualcommax/ipq807x) | ppe-nss フォーク(NSS Wi-Fi オフロード、PPE、カーネル 7.x) |
 | `buffalo_wxr-1900dhp2-wired_router` | Buffalo WXR-1900DHP2(bcm53xx/generic、有線専用) | OpenWrt main(DHP2 の機種定義は試作) |
+| `buffalo_wzr-1750dhp-wired_router` | Buffalo WZR-1750DHP(bcm53xx/generic、有線専用) | OpenWrt main |
+| `buffalo_wzr-1750dhp2-wired_router` | Buffalo WZR-1750DHP2(bcm53xx/generic、有線専用) | OpenWrt main(DHP2 の機種定義は試作) |
 
-イメージは sysupgrade 用だけ。WXR-1900DHP2 の機種定義は実機での確認前の試作。
+イメージは sysupgrade 用だけ。WXR-1900DHP2 と WZR-1750DHP2 の機種定義は実機での確認前の試作。
 
 ## 構成
 

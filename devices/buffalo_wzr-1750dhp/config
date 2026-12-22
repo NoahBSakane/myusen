@@ -1,0 +1,6 @@
+CONFIG_TARGET_bcm53xx=y
+CONFIG_TARGET_bcm53xx_generic=y
+CONFIG_TARGET_bcm53xx_generic_DEVICE_buffalo_wzr-1750dhp=y
+# Wired only: no wireless driver or supplicant.
+CONFIG_PACKAGE_kmod-b43=n
+CONFIG_PACKAGE_wpad-basic-mbedtls=n

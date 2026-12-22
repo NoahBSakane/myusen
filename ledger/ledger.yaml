@@ -69,3 +69,15 @@ entries:
     drop_when: OpenWrt main has a buffalo_wxr-1900dhp2 device (the patch reverse-applies or the device exists).
     status: open
     opened: 2026-12-17
+  - id: wzr_1750dhp2-device
+    tier: own
+    kind: device
+    source:
+      patch: devices/buffalo_wzr-1750dhp2/patches/tree/0001-bcm53xx-add-Buffalo-WZR-1750DHP2.patch
+    used_by: [buffalo_wzr-1750dhp2-wired_router]
+    reason: OpenWrt has only the WZR-1750DHP; the DHP2 definition starts from it and is worked out on the device.
+    upstream: To be sent to OpenWrt once it works on the device.
+    upstream_check: "patch: devices/buffalo_wzr-1750dhp2/patches/tree/0001-bcm53xx-add-Buffalo-WZR-1750DHP2.patch"
+    drop_when: OpenWrt main has a buffalo_wzr-1750dhp2 device (the patch reverse-applies or the device exists).
+    status: open
+    opened: 2026-12-22
