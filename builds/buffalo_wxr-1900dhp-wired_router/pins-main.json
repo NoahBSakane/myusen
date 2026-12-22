@@ -1,0 +1,7 @@
+{
+  "tree": {"name": "openwrt", "repo": "https://github.com/openwrt/openwrt.git", "ref": "main", "sha": "d0f7ef1ac5a49b4f43bee1de3978f10391cece34"},
+  "shared": ["_shared/feeds-openwrt.json"],
+  "feeds": [
+    {"name": "luci", "repo": "https://github.com/openwrt/luci.git", "ref": "master", "sha": "00ed8fab65c7da9ed720dbdf524ddca5b6d310fe"}
+  ]
+}
