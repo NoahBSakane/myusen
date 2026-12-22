@@ -4,8 +4,11 @@
 # Without PRIVATE_REPO, the private report goes to REPO only while REPO is
 # private; on a public REPO it is held back and only its count is logged.
 # The state file keeps the Issue numbers.
+# With --private-only, REPO is the private destination itself (a private
+# repository running the watch with its own token, watch-private.yml) and
+# public.md is not posted.
 #
-# Usage: notify.sh OUT_DIR REPO [PRIVATE_REPO]
+# Usage: notify.sh [--private-only] OUT_DIR REPO [PRIVATE_REPO]
 #   OUT_DIR from watch.sh; its state.json is updated in place.
 #   GH_TOKEN for REPO; PRIVATE_GH_TOKEN for PRIVATE_REPO (defaults to GH_TOKEN).
 # SPDX-License-Identifier: MIT
@@ -14,7 +17,9 @@ set -euo pipefail
 # shellcheck source=scripts/lib/common.sh
 source "$(dirname -- "${BASH_SOURCE[0]}")/../lib/common.sh"
 
-[[ $# -ge 2 ]] || log::die "usage: notify.sh OUT_DIR REPO [PRIVATE_REPO]"
+private_only=false
+if [[ "${1:-}" == --private-only ]]; then private_only=true; shift; fi
+[[ $# -ge 2 ]] || log::die "usage: notify.sh [--private-only] OUT_DIR REPO [PRIVATE_REPO]"
 out="$1" repo="$2" private_repo="${3:-}"
 PUBLIC_TITLE="[watch] 上流の変化"
 PRIVATE_TITLE="[watch] セキュリティ(S)と勧告"
@@ -37,8 +42,13 @@ post() {
 
 state="$out/state.json"
 pub_no="$(jq -r '.public_issue // empty' "$state")"
-pub_no="$(post "$GH_TOKEN" "$repo" "$PUBLIC_TITLE" "$out/public.md" "$pub_no")"
-log::info "public report: $repo#$pub_no"
+if $private_only; then
+  [[ -z "$private_repo" ]] || log::die "--private-only takes no PRIVATE_REPO"
+  [[ "$(gh api "repos/$repo" --jq .private)" == true ]] || log::die "--private-only: $repo is not private"
+else
+  pub_no="$(post "$GH_TOKEN" "$repo" "$PUBLIC_TITLE" "$out/public.md" "$pub_no")"
+  log::info "public report: $repo#$pub_no"
+fi
 
 priv_no="$(jq -r '.private_issue // empty' "$state")"
 if [[ -s "$out/private.md" ]]; then
