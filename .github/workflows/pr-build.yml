@@ -2,6 +2,10 @@
 # affects; when every build and Checks pass on the tested commit it is
 # merged without approval, and the affected builds are started on main
 # (DESIGN §3: updates go in by PR and are merged when the build passes).
+# Merging moves main forward to the tested commit, without a merge commit, so
+# the pull request has to be based on the tip of main. One that changes a
+# workflow is built too but merged by hand: GITHUB_TOKEN may not put workflow
+# changes on a branch.
 # Only same-repository, non-draft pull requests: the signing secret must
 # never reach a fork.
 name: PR Build
@@ -27,9 +31,13 @@ jobs:
     outputs:
       builds: ${{ steps.affected.outputs.builds }}
       any: ${{ steps.affected.outputs.any }}
+      by_hand: ${{ steps.affected.outputs.by_hand }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          # The commit itself, not GitHub's trial merge with main. All of the
+          # history, so that BASE and main are there to compare with.
+          ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -47,7 +55,16 @@ jobs:
             any=false
             builds='[""]'  # a matrix cannot be empty; the build job is skipped instead
           fi
-          printf 'builds=%s\nany=%s\n' "$builds" "$any" >>"$GITHUB_OUTPUT"
+          by_hand=false
+          if [[ -n "$(git diff --name-only "$BASE...$HEAD" -- .github/workflows)" ]]; then
+            by_hand=true
+            echo "::notice::this pull request changes a workflow; it is not merged automatically"
+          elif [[ "$any" == true ]] && ! git merge-base --is-ancestor origin/main "$HEAD"; then
+            # Not worth hours of building: it could not be merged afterwards.
+            echo "::error::the pull request is behind main; rebase it onto main"
+            exit 1
+          fi
+          printf 'builds=%s\nany=%s\nby_hand=%s\n' "$builds" "$any" "$by_hand" >>"$GITHUB_OUTPUT"
 
   build:
     name: Build ${{ matrix.build }}
@@ -72,12 +89,12 @@ jobs:
   merge:
     name: Merge the pull request
     needs: [decide, build]
-    if: needs.decide.outputs.any == 'true'
+    if: needs.decide.outputs.any == 'true' && needs.decide.outputs.by_hand == 'false'
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
       contents: write
-      pull-requests: write
+      pull-requests: read
       actions: write
     env:
       GH_TOKEN: ${{ github.token }}
@@ -85,6 +102,11 @@ jobs:
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       BUILDS: ${{ needs.decide.outputs.builds }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
       - name: Wait for Checks on the tested commit
         run: |
           set -euo pipefail
@@ -99,16 +121,15 @@ jobs:
           done
 
       - name: Merge at the tested commit
+        id: merge
         run: |
           set -euo pipefail
-          head_now="$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json headRefOid --jq .headRefOid)"
-          if [[ "$head_now" != "$HEAD_SHA" ]]; then
-            echo "::notice::the pull request moved to $head_now while it was built; a new run will test it"
-            exit 0
-          fi
-          gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --merge --delete-branch --match-head-commit "$HEAD_SHA"
+          scripts/pr/merge.sh "$GITHUB_REPOSITORY" "$PR" "$HEAD_SHA" >>"$GITHUB_OUTPUT"
 
+      # What GITHUB_TOKEN puts on main starts no push workflow. Checks has
+      # already passed on this very commit, and Pages follows the builds.
       - name: Start the affected builds on main
+        if: steps.merge.outputs.merged == 'true'
         run: |
           set -euo pipefail
           while IFS= read -r b; do
