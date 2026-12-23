@@ -1,0 +1,117 @@
+# A pull request that changes build inputs is built for the builds it
+# affects; when every build and Checks pass on the tested commit it is
+# merged without approval, and the affected builds are started on main
+# (DESIGN §3: updates go in by PR and are merged when the build passes).
+# Only same-repository, non-draft pull requests: the signing secret must
+# never reach a fork.
+name: PR Build
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-build-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  decide:
+    name: Decide the builds
+    if: github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    outputs:
+      builds: ${{ steps.affected.outputs.builds }}
+      any: ${{ steps.affected.outputs.any }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Find the affected builds
+        id: affected
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          raw="$(bash scripts/build/affected.sh "$BASE" "$HEAD" main)"
+          builds="${raw#builds=}"
+          any=true
+          if [[ "$builds" == '[]' ]]; then
+            any=false
+            builds='[""]'  # a matrix cannot be empty; the build job is skipped instead
+          fi
+          printf 'builds=%s\nany=%s\n' "$builds" "$any" >>"$GITHUB_OUTPUT"
+
+  build:
+    name: Build ${{ matrix.build }}
+    needs: decide
+    if: needs.decide.outputs.any == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        build: ${{ fromJSON(needs.decide.outputs.builds) }}
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/build.yml
+    with:
+      build: ${{ matrix.build }}
+      channel: main
+      builder_ref: ${{ github.event.pull_request.head.sha }}
+      publish: false
+    secrets: inherit
+
+  merge:
+    name: Merge the pull request
+    needs: [decide, build]
+    if: needs.decide.outputs.any == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR: ${{ github.event.pull_request.number }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      BUILDS: ${{ needs.decide.outputs.builds }}
+    steps:
+      - name: Wait for Checks on the tested commit
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 60); do
+            runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/lint.yml/runs?event=pull_request&head_sha=$HEAD_SHA&per_page=100")"
+            state="$(jq -r --arg sha "$HEAD_SHA" '[.workflow_runs[] | select(.event == "pull_request" and .head_sha == $sha)] | sort_by(.created_at) | last // {} | "\(.status // "missing") \(.conclusion // "-")"' <<<"$runs")"
+            case "$state" in
+              "completed success") break ;;
+              "completed "*) echo "::error::Checks did not pass on $HEAD_SHA ($state)"; exit 1 ;;
+              *) if ((attempt == 60)); then echo "::error::Checks did not finish on $HEAD_SHA ($state)"; exit 1; fi; sleep 10 ;;
+            esac
+          done
+
+      - name: Merge at the tested commit
+        run: |
+          set -euo pipefail
+          head_now="$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json headRefOid --jq .headRefOid)"
+          if [[ "$head_now" != "$HEAD_SHA" ]]; then
+            echo "::notice::the pull request moved to $head_now while it was built; a new run will test it"
+            exit 0
+          fi
+          gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --merge --delete-branch --match-head-commit "$HEAD_SHA"
+
+      - name: Start the affected builds on main
+        run: |
+          set -euo pipefail
+          while IFS= read -r b; do
+            [[ -n "$b" ]] || continue
+            gh workflow run build.yml --repo "$GITHUB_REPOSITORY" --ref main -f "build=$b"
+          done < <(jq -r '.[]' <<<"$BUILDS")

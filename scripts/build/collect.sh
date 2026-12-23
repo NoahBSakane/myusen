@@ -109,6 +109,12 @@ jq -n --arg build "$BUILD" --arg built "$(date -u +%FT%TZ)" \
     versions: {kernel: $kernel, "base-files": $base, "nss-firmware": $nss_fw}}' \
   >"$DEST/freshness.json"
 
+# The fingerprint of the inputs: the daily build compares it with the newest
+# main release to decide whether this build has changed.
+digest="$("$ROOT/scripts/build/fingerprint.sh" "$BUILD" "$CHANNEL" "$META/pins-used.json")"
+jq -n --arg build "$BUILD" --arg channel "$CHANNEL" --arg digest "$digest" \
+  '{build: $build, channel: $channel, version: 1, digest: $digest}' >"$DEST/build-inputs.json"
+
 (cd "$DEST" && rm -f sha256sums && find . -maxdepth 1 -type f -printf '%f\n' | sort | xargs sha256sum >"$OPENWRT_DIR/.myusen/sha256sums" && mv "$OPENWRT_DIR/.myusen/sha256sums" sha256sums)
 
 # Release notes: the GPL source is the pinned SHAs (DESIGN §9).

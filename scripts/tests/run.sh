@@ -277,6 +277,296 @@ if "$r/scripts/build/plan.sh" b1 lab >/dev/null 2>&1; then ng "plan: a build wit
 else ok "plan: a build without pins for the channel fails"; fi
 rm -rf "$r"
 
+# --- fingerprint ----------------------------------------------------------
+r="$(fixture)"
+d1="$("$r/scripts/build/fingerprint.sh" b1 main)"
+d2="$("$r/scripts/build/fingerprint.sh" b1 main)"
+if [[ "$d1" =~ ^[0-9a-f]{64}$ && "$d1" == "$d2" ]]; then ok "fingerprint: stable sha256"; else ng "fingerprint: stable sha256" "$d1 $d2"; fi
+printf 'readme\n' >"$r/README.md"
+mkdir -p "$r/features/unused"
+printf 'x\n' >"$r/features/unused/config"
+printf 'note\n' >>"$r/devices/dev/TESTING.md"
+d3="$("$r/scripts/build/fingerprint.sh" b1 main)"
+if [[ "$d3" == "$d1" ]]; then ok "fingerprint: documentation and unused features do not count"; else ng "fingerprint: documentation and unused features do not count" "$d1 $d3"; fi
+printf 'more\n' >>"$r/features/b/config"
+d4="$("$r/scripts/build/fingerprint.sh" b1 main)"
+if [[ "$d4" != "$d1" ]]; then ok "fingerprint: a used feature changes the fingerprint"; else ng "fingerprint: a used feature changes the fingerprint" "$d1"; fi
+mkdir -p "$r/builds/b2"
+printf 'DEVICE=dev\nFEATURES=a\n' >"$r/builds/b2/build.conf"
+cp "$r/builds/b1/pins-main.json" "$r/builds/b2/pins-main.json"
+b2_before="$("$r/scripts/build/fingerprint.sh" b2 main)"
+printf 'other\n' >>"$r/features/a/packages.txt"
+d5="$("$r/scripts/build/fingerprint.sh" b1 main)"
+if [[ "$d5" != "$d4" ]] && [[ "$("$r/scripts/build/fingerprint.sh" b2 main)" != "$b2_before" ]]; then
+  ok "fingerprint: a shared feature changes both builds alike"
+else ng "fingerprint: a shared feature changes both builds alike" "$d4 $d5"; fi
+printf 'extra\n' >>"$r/builds/b2/build.conf"
+d6="$("$r/scripts/build/fingerprint.sh" b1 main)"
+if [[ "$d6" == "$d5" ]]; then ok "fingerprint: another build's conf does not count"; else ng "fingerprint: another build's conf does not count" "$d5 $d6"; fi
+sed -i "s/$SHA_A/$SHA_B/" "$r/builds/b1/pins-main.json"
+d7="$("$r/scripts/build/fingerprint.sh" b1 main)"
+if [[ "$d7" != "$d6" ]]; then ok "fingerprint: changed pins change the fingerprint"; else ng "fingerprint: changed pins change the fingerprint" "$d6"; fi
+rm -rf "$r"
+
+# --- changed (daily build selection) --------------------------------------
+r="$(fixture)"
+mkdir -p "$r/fakebin" "$r/api"
+cat >"$r/fakebin/gh" <<GH
+#!/usr/bin/env bash
+[[ "\$1" == api ]] && shift
+path=""
+while [[ \$# -gt 0 ]]; do
+  case "\$1" in
+    -H|--jq|-X) shift 2 ;;
+    --paginate|--slurp) shift ;;
+    *) path="\$1"; shift ;;
+  esac
+done
+case "\$path" in
+  "repos/o/r/releases?per_page=100") cat "$r/api/releases-pages.json" ;;
+  repos/o/r/releases/assets/*) id="\${path##*/}"; cat "$r/api/asset-\$id.json" ;;
+  *) echo "fake gh: no fixture for \$path" >&2; exit 1 ;;
+esac
+GH
+chmod +x "$r/fakebin/gh"
+changed_out() { GITHUB_REPOSITORY=o/r FX="$r/api" PATH="$r/fakebin:$PATH" "$r/scripts/build/changed.sh" 2>"$r/err"; }
+rel() { jq -cn --arg tag "$1" --argjson assets "$2" '{draft:false,tag_name:$tag,assets:$assets}'; }
+local_d="$("$r/scripts/build/fingerprint.sh" b1 main)"
+asset_json() { jq -cn --arg d "$1" '{build:"b1",channel:"main",version:1,digest:$d}'; }
+printf '[[]]\n' >"$r/api/releases-pages.json"
+if [[ "$(changed_out)" == 'builds=["b1"]' ]]; then ok "changed: no release yet builds everything"; else ng "changed: no release yet builds everything" "$(cat "$r/err")"; fi
+printf '[[%s]]\n' "$(rel b1-main-20261201T000000Z-9 '[{"name":"build-inputs.json","id":11}]')" >"$r/api/releases-pages.json"
+asset_json "$local_d" >"$r/api/asset-11.json"
+if [[ "$(changed_out)" == 'builds=[]' ]]; then ok "changed: same fingerprint skips the build"; else ng "changed: same fingerprint skips the build" "$(cat "$r/err")"; fi
+asset_json "$SHA_B" >"$r/api/asset-11.json"
+if [[ "$(changed_out)" == 'builds=["b1"]' ]]; then ok "changed: another fingerprint builds"; else ng "changed: another fingerprint builds" "$(cat "$r/err")"; fi
+printf '[[%s]]\n' "$(rel b1-main-20261201T000000Z-9 '[]')" >"$r/api/releases-pages.json"
+if [[ "$(changed_out)" == 'builds=["b1"]' ]]; then ok "changed: a release without build-inputs.json builds"; else ng "changed: a release without build-inputs.json builds" "$(cat "$r/err")"; fi
+asset_json "$SHA_B" >"$r/api/asset-12.json"
+asset_json "$local_d" >"$r/api/asset-11.json"
+printf '[[%s,%s]]\n' \
+  "$(rel b1-main-20261101T000000Z-8 '[{"name":"build-inputs.json","id":12}]')" \
+  "$(rel b1-main-20261201T000000Z-9 '[{"name":"build-inputs.json","id":11}]')" >"$r/api/releases-pages.json"
+if [[ "$(changed_out)" == 'builds=[]' ]]; then ok "changed: compares with the newest main release"; else ng "changed: compares with the newest main release" "$(cat "$r/err")"; fi
+rm -f "$r/api/releases-pages.json"
+if changed_out >/dev/null; then ng "changed: an API failure stops"; else ok "changed: an API failure stops"; fi
+rm -rf "$r"
+
+# --- prune: main keeps the releases still young enough to be promoted -----
+r="$(fixture)"
+mkdir -p "$r/fakebin"
+cat >"$r/fakebin/gh" <<GH
+#!/usr/bin/env bash
+[[ "\$1" == api ]] && shift
+method=GET path="" jqx=""
+while [[ \$# -gt 0 ]]; do
+  case "\$1" in
+    -X) method="\$2"; shift 2 ;;
+    --jq) jqx="\$2"; shift 2 ;;
+    --paginate) shift ;;
+    *) path="\$1"; shift ;;
+  esac
+done
+if [[ "\$method" == DELETE ]]; then printf '%s\n' "\$path" >>"$r/deleted.txt"; exit 0; fi
+case "\$path" in
+  "repos/o/r/releases?per_page=100")
+    if [[ -n "\$jqx" ]]; then jq -r "\$jqx" "$r/releases.json"; else cat "$r/releases.json"; fi ;;
+  *) echo "fake gh: no fixture for \$path" >&2; exit 1 ;;
+esac
+GH
+chmod +x "$r/fakebin/gh"
+NOW=2000000000
+stamp_of() { date -u -d "@$1" +%Y%m%dT%H%M%SZ; }
+rels='[]'
+id=100
+for age in 1 2 3 5 6 7 9 10; do
+  ep=$((NOW - age * 86400))
+  rels="$(jq -c --arg t "b1-main-$(stamp_of "$ep")-$id" --argjson id "$id" '. + [{tag_name:$t,id:$id,draft:false}]' <<<"$rels")"
+  id=$((id + 1))
+done
+printf '%s\n' "$rels" >"$r/releases.json"
+prune_run() { : >"$r/deleted.txt"; NOW_EPOCH=$NOW GITHUB_REPOSITORY=o/r PATH="$r/fakebin:$PATH" "$r/scripts/build/prune.sh" "$@" 2>"$r/err"; }
+prune_run --retain-days 8 b1-main- 3
+if [[ "$(grep -c '^repos/o/r/releases/' "$r/deleted.txt")" == 2 ]] && grep -q '/releases/106' "$r/deleted.txt" && grep -q '/releases/107' "$r/deleted.txt" \
+   && ! grep -q '/releases/100' "$r/deleted.txt" && ! grep -q '/releases/105' "$r/deleted.txt"; then
+  ok "prune: retain-days keeps the newest 3 and everything younger than 8 days"
+else ng "prune: retain-days keeps the newest 3 and everything younger than 8 days" "$(cat "$r/deleted.txt" "$r/err")"; fi
+prune_run b1-main- 3
+if [[ "$(grep -c '^repos/o/r/releases/' "$r/deleted.txt")" == 5 ]] && ! grep -q '/releases/102' "$r/deleted.txt" && grep -q '/releases/103' "$r/deleted.txt"; then
+  ok "prune: without retain-days only the newest 3 stay"
+else ng "prune: without retain-days only the newest 3 stay" "$(cat "$r/deleted.txt" "$r/err")"; fi
+rm -rf "$r"
+
+# --- candidate (sealed promotion decision) --------------------------------
+r="$(fixture)"
+mkdir -p "$r/fakebin" "$r/api"
+cat >"$r/fakebin/gh" <<GH
+#!/usr/bin/env bash
+[[ "\$1" == api ]] && shift
+path=""
+while [[ \$# -gt 0 ]]; do
+  case "\$1" in
+    --paginate|--slurp) shift ;;
+    *) path="\$1"; shift ;;
+  esac
+done
+case "\$path" in
+  "repos/o/r/releases?per_page=100") cat "$r/api/releases-pages.json" ;;
+  "repos/o/r/issues?state=all&labels=bug&per_page=100") cat "$r/api/issues-pages.json" ;;
+  *) echo "fake gh: no fixture for \$path" >&2; exit 1 ;;
+esac
+GH
+chmod +x "$r/fakebin/gh"
+NOW=1800000000
+iso_of() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
+stamp_of() { date -u -d "@$1" +%Y%m%dT%H%M%SZ; }
+cand_rel() { # EPOCH RUN ASSETS_JSON
+  jq -cn --arg tag "b1-main-$(stamp_of "$1")-$2" --arg pub "$(iso_of "$1")" --argjson assets "$3" \
+    '{draft:false,tag_name:$tag,published_at:$pub,assets:$assets}'; }
+cand_issue() { jq -cn --arg at "$(iso_of "$1")" --argjson pr "${2:-null}" '{created_at:$at} + (if $pr == null then {} else {pull_request:{}} end)'; }
+good_assets='[{"name":"freshness.json"},{"name":"image-report.json"},{"name":"sha256sums"}]'
+set_cand() { printf '[[%s]]\n' "$1" >"$r/api/releases-pages.json"; printf '[[%s]]\n' "${2:-}" >"$r/api/issues-pages.json"; }
+cand() { NOW_EPOCH=$NOW LAG_DAYS=7 PATH="$r/fakebin:$PATH" "$r/scripts/release/candidate.sh" o/r b1; }
+set_cand ""
+out="$(cand)"
+if jq -e '.status == "none"' <<<"$out" >/dev/null; then ok "candidate: nothing old enough"; else ng "candidate: nothing old enough" "$out"; fi
+set_cand "$(cand_rel $((NOW - 3 * 86400)) 20 "$good_assets")" ""
+out="$(cand)"
+if jq -e '.status == "none"' <<<"$out" >/dev/null; then ok "candidate: younger than 7 days is not promoted"; else ng "candidate: younger than 7 days is not promoted" "$out"; fi
+set_cand "$(cand_rel $((NOW - 10 * 86400)) 19 "$good_assets"),$(cand_rel $((NOW - 8 * 86400)) 20 "$good_assets")" ""
+out="$(cand)"
+if jq -e --arg t "b1-main-$(stamp_of $((NOW - 8 * 86400)))-20" --arg s "b1-sealed-$(stamp_of $((NOW - 8 * 86400)))-20" '.status == "promote" and .main_tag == $t and .sealed_tag == $s' <<<"$out" >/dev/null; then
+  ok "candidate: promotes the newest main release that is 7 days old"
+else ng "candidate: promotes the newest main release that is 7 days old" "$out"; fi
+set_cand "$(cand_rel $((NOW - 8 * 86400)) 20 "$good_assets")" "$(cand_issue $((NOW - 2 * 86400)))"
+out="$(cand)"
+if jq -e '.status == "blocked"' <<<"$out" >/dev/null; then ok "candidate: a bug Issue filed during the lag blocks"; else ng "candidate: a bug Issue filed during the lag blocks" "$out"; fi
+set_cand "$(cand_rel $((NOW - 8 * 86400)) 20 "$good_assets")" "$(cand_issue $((NOW - 9 * 86400)))"
+out="$(cand)"
+if jq -e '.status == "promote"' <<<"$out" >/dev/null; then ok "candidate: a bug Issue older than the release does not block"; else ng "candidate: a bug Issue older than the release does not block" "$out"; fi
+set_cand "$(cand_rel $((NOW - 8 * 86400)) 20 "$good_assets")" "$(cand_issue $((NOW - 2 * 86400)) 1)"
+out="$(cand)"
+if jq -e '.status == "promote"' <<<"$out" >/dev/null; then ok "candidate: a pull request labeled bug does not count"; else ng "candidate: a pull request labeled bug does not count" "$out"; fi
+# A bug between the two releases blocks the older but not the newer.
+set_cand "$(cand_rel $((NOW - 10 * 86400)) 19 "$good_assets"),$(cand_rel $((NOW - 8 * 86400)) 20 "$good_assets")" "$(cand_issue $((NOW - 9 * 86400)))"
+out="$(cand)"
+if jq -e --arg t "b1-main-$(stamp_of $((NOW - 8 * 86400)))-20" '.status == "promote" and .main_tag == $t' <<<"$out" >/dev/null; then
+  ok "candidate: a main release made after the bug passes"
+else ng "candidate: a main release made after the bug passes" "$out"; fi
+set_cand "$(cand_rel $((NOW - 8 * 86400)) 20 "$good_assets"),$(jq -cn --arg tag "b1-sealed-$(stamp_of $((NOW - 8 * 86400)))-20" '{draft:false,tag_name:$tag,published_at:"2026-01-01T00:00:00Z",assets:[]}')" ""
+out="$(cand)"
+if jq -e '.status == "done"' <<<"$out" >/dev/null; then ok "candidate: an already promoted release is done"; else ng "candidate: an already promoted release is done" "$out"; fi
+set_cand "$(cand_rel $((NOW - 9 * 86400)) 18 '[{"name":"freshness.json"}]'),$(cand_rel $((NOW - 10 * 86400)) 17 "$good_assets")" ""
+out="$(cand)"
+if jq -e --arg t "b1-main-$(stamp_of $((NOW - 10 * 86400)))-17" '.status == "promote" and .main_tag == $t' <<<"$out" >/dev/null; then
+  ok "candidate: a release without its checksums is skipped"
+else ng "candidate: a release without its checksums is skipped" "$out"; fi
+rm -rf "$r"
+
+# --- promote (copy main assets to sealed) ---------------------------------
+r="$(fixture)"
+mkdir -p "$r/fakebin" "$r/fx"
+NOW=1800000000
+main_epoch=$((NOW - 8 * 86400))
+main_stamp="$(date -u -d "@$main_epoch" +%Y%m%dT%H%M%SZ)"
+main_tag="b1-main-$main_stamp-20"
+sealed_tag="b1-sealed-$main_stamp-20"
+mkdir -p "$r/fx/assets-$main_tag"
+printf 'image\n' >"$r/fx/assets-$main_tag/image.bin"
+printf '{"within_limit":true}\n' >"$r/fx/assets-$main_tag/image-report.json"
+printf '{"versions":{"kernel":"1"}}\n' >"$r/fx/assets-$main_tag/freshness.json"
+(cd "$r/fx/assets-$main_tag" && sha256sum image.bin image-report.json freshness.json >sha256sums)
+jq -n --arg tag "$main_tag" '{draft:false,tag_name:$tag,published_at:"2026-01-01T00:00:00Z",assets:[{name:"freshness.json"},{name:"image-report.json"},{name:"sha256sums"}]}' >"$r/fx/rel.json"
+jq -n --arg tag "$main_tag" '{body:"## b1(main)\n\n- kernel 1\n",target_commitish:"targetsha"}' >"$r/fx/release-$main_tag.json"
+cat >"$r/fakebin/gh" <<GH
+#!/usr/bin/env bash
+cmd="\$1"; shift
+case "\$cmd" in
+  api)
+    path="" jqx=""
+    while [[ \$# -gt 0 ]]; do
+      case "\$1" in
+        -H) shift 2 ;;
+        --paginate|--slurp) shift ;;
+        --jq) jqx="\$2"; shift 2 ;;
+        *) path="\$1"; shift ;;
+      esac
+    done
+    case "\$path" in
+      "repos/o/r/releases?per_page=100")
+        if [[ -n "\$jqx" ]]; then jq -r "\$jqx" <<<"\$(jq -c '.[0]' "$r/fx/releases-pages.json")"; else cat "$r/fx/releases-pages.json"; fi ;;
+      "repos/o/r/issues?state=all&labels=bug&per_page=100") printf '[[]]\n' ;;
+      repos/o/r/releases/tags/*) cat "$r/fx/release-\${path##*/}.json" ;;
+      *) echo "fake gh api: \$path" >&2; exit 1 ;;
+    esac ;;
+  release)
+    sub="\$1"; shift
+    case "\$sub" in
+      download)
+        tag="\$1"; shift; dir=""
+        while [[ \$# -gt 0 ]]; do case "\$1" in --repo|-R) shift 2 ;; --dir|-D) dir="\$2"; shift 2 ;; *) shift ;; esac; done
+        cp -a "$r/fx/assets-\$tag/." "\$dir/" ;;
+      create)
+        printf '%s\n' "\$*" >"$r/fx/created.args"
+        tag="\$1"
+        printf '%s\n' "\$tag" >"$r/fx/created.tag"
+        while [[ \$# -gt 0 ]]; do if [[ "\$1" == --notes-file ]]; then cp "\$2" "$r/fx/created.notes"; fi; shift; done ;;
+      delete) exit 0 ;;
+      *) echo "fake gh release: \$sub" >&2; exit 1 ;;
+    esac ;;
+  *) echo "fake gh: \$cmd" >&2; exit 1 ;;
+esac
+GH
+chmod +x "$r/fakebin/gh"
+printf '[[%s]]\n' "$(cat "$r/fx/rel.json")" >"$r/fx/releases-pages.json"
+promote_run() { GITHUB_REPOSITORY=o/r NOW_EPOCH=$NOW LAG_DAYS=7 PATH="$r/fakebin:$PATH" "$r/scripts/release/promote.sh" b1 2>"$r/err"; }
+if promote_run && [[ "$(cat "$r/fx/created.tag")" == "$sealed_tag" ]] \
+   && grep -q -- "--target targetsha" "$r/fx/created.args" && grep -q 'image.bin' "$r/fx/created.args" \
+   && grep -q 'sha256sums' "$r/fx/created.args" && ! grep -q -- '--prerelease' "$r/fx/created.args" \
+   && [[ "$(head -n1 "$r/fx/created.notes")" == "## b1(sealed)" ]] && grep -q 'kernel 1' "$r/fx/created.notes"; then
+  ok "promote: copies the main assets into a sealed release"
+else ng "promote: copies the main assets into a sealed release" "$(cat "$r/fx/created.args" "$r/fx/created.notes" "$r/err" 2>/dev/null)"; fi
+printf 'broken\n' >>"$r/fx/assets-$main_tag/image.bin"
+rm -f "$r/fx/created.tag" "$r/fx/created.args"
+if promote_run; then ng "promote: a bad checksum stops before publishing"; else ok "promote: a bad checksum stops before publishing"; fi
+if [[ ! -e "$r/fx/created.tag" ]]; then ok "promote: no release is created after a bad checksum"; else ng "promote: no release is created after a bad checksum"; fi
+rm -rf "$r"
+
+# --- affected (pull request builds) ---------------------------------------
+r="$(fixture)"
+mkdir -p "$r/builds/b2"
+printf 'DEVICE=dev\nFEATURES=a\n' >"$r/builds/b2/build.conf"
+jq 'del(.shared)' "$r/builds/b1/pins-main.json" >"$r/builds/b2/pins-main.json"
+git -C "$r" init -q
+git -C "$r" config user.email t@example.com
+git -C "$r" config user.name t
+git -C "$r" add -A
+git -C "$r" commit -qm base
+prev="$(git -C "$r" rev-parse HEAD)"
+aff_check() { # PATH WANT LABEL
+  local p="$1" want="$2" label="$3" got
+  mkdir -p "$r/$(dirname "$p")"
+  printf '# change\n' >>"$r/$p"
+  git -C "$r" add -A
+  git -C "$r" commit -qm "change $p"
+  got="$(PATH="$PATH" "$r/scripts/build/affected.sh" "$prev" "$(git -C "$r" rev-parse HEAD)" main)"
+  prev="$(git -C "$r" rev-parse HEAD)"
+  if [[ "$got" == "builds=$want" ]]; then ok "affected: $label"; else ng "affected: $label" "$got"; fi
+}
+aff_check features/b/config '["b1"]' "a feature reaches only the builds that use it"
+aff_check features/a/packages.txt '["b1","b2"]' "a shared feature reaches both builds"
+aff_check devices/dev/config '["b1","b2"]' "a device reaches every build of the device"
+aff_check devices/dev/TESTING.md '[]' "TESTING.md reaches no build"
+aff_check builds/b1/build.conf '["b1"]' "a build conf reaches only that build"
+aff_check builds/_shared/feeds.json '["b1"]' "a shared feed reaches the builds that include it"
+aff_check scripts/build/compose.sh '["b1","b2"]' "a build script reaches every build"
+aff_check scripts/lib/common.sh '["b1","b2"]' "the common library reaches every build"
+aff_check scripts/check/config.sh '["b1","b2"]' "the config check reaches every build"
+aff_check README.md '[]' "README reaches no build"
+aff_check scripts/watch/watch.sh '[]' "the watch reaches no build"
+aff_check ledger/ledger.yaml '[]' "the ledger reaches no build"
+rm -rf "$r"
+
 # --- pages ----------------------------------------------------------------
 # Two repositories behind a fake gh; the assets are file:// URLs. o/src has two
 # main releases of b1 (and one of a build that is gone), o/lab has one lab

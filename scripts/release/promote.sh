@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Promote eligible main releases to sealed (DESIGN §3): the newest main
+# release of each build that is LAG_DAYS old and has had no bug Issue filed
+# since it was published is copied as a sealed release with the same assets
+# (no rebuild, same bytes and attestations). Old sealed releases beyond the
+# newest 3 are removed.
+#
+# Usage: promote.sh [BUILD...]    needs GH_TOKEN and GITHUB_REPOSITORY
+#   no BUILD: every builds/<name>/ that has pins-main.json
+# SPDX-License-Identifier: MIT
+
+set -euo pipefail
+# shellcheck source=scripts/lib/common.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/../lib/common.sh"
+
+ROOT="$(myusen::root)"
+repo="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY required}"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+summary() {
+  log::info "$*"
+  if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then printf '%s\n' "$*" >>"$GITHUB_STEP_SUMMARY"; fi
+}
+
+builds=("$@")
+if ((${#builds[@]} == 0)); then
+  mapfile -t builds < <(find "$ROOT/builds" -mindepth 1 -maxdepth 1 -type d ! -name '_*' -printf '%f\n' |
+    LC_ALL=C sort | while IFS= read -r b; do [[ -f "$ROOT/builds/$b/pins-main.json" ]] && printf '%s\n' "$b"; done)
+fi
+
+promoted=0
+for b in "${builds[@]}"; do
+  decision="$("$ROOT/scripts/release/candidate.sh" "$repo" "$b")"
+  status="$(jq -r .status <<<"$decision")"
+  case "$status" in
+    none)
+      log::info "$b: no main release is $(( ${LAG_DAYS:-7} )) days old yet" ;;
+    blocked)
+      summary "- $b: 昇格しない($(jq -r .main_tag <<<"$decision"): $(jq -r .reason <<<"$decision"))" ;;
+    done)
+      log::info "$b: $(jq -r .sealed_tag <<<"$decision") is already sealed" ;;
+    promote)
+      main_tag="$(jq -r .main_tag <<<"$decision")"
+      sealed_tag="$(jq -r .sealed_tag <<<"$decision")"
+      d="$work/$b"
+      mkdir -p "$d/assets"
+      log::info "$b: promoting $main_tag -> $sealed_tag"
+      gh release download "$main_tag" --repo "$repo" --dir "$d/assets"
+      (cd "$d/assets" && sha256sum -c --quiet sha256sums >/dev/null) || log::die "$b: $main_tag does not match its sha256sums"
+      gh api "repos/$repo/releases/tags/$main_tag" >"$d/release.json"
+      jq -r .body "$d/release.json" | awk 'NR == 1 { sub(/\(main\)$/, "(sealed)") } { print }' >"$d/notes.md"
+      target="$(jq -r .target_commitish "$d/release.json")"
+      title="$b sealed $(date -u +%F)"
+      if ! gh release create "$sealed_tag" --repo "$repo" --target "$target" --title "$title" \
+        --notes-file "$d/notes.md" "$d/assets"/*; then
+        gh release delete "$sealed_tag" --repo "$repo" --yes --cleanup-tag || true
+        log::die "$b: could not publish $sealed_tag"
+      fi
+      summary "- $b: $main_tag を $sealed_tag に昇格"
+      promoted=$((promoted + 1))
+      ;;
+    *)
+      log::die "$b: unknown candidate status: $status" ;;
+  esac
+  if [[ "$status" == promote || "$status" == "done" ]]; then
+    GITHUB_REPOSITORY="$repo" "$ROOT/scripts/build/prune.sh" "$b-sealed-" 3
+  fi
+done
+log::info "promoted $promoted build(s)"

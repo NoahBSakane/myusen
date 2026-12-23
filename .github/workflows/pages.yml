@@ -7,7 +7,7 @@ name: Pages
 # workflow here; it deploys only when the releases have changed.
 on:
   workflow_run:
-    workflows: [Build]
+    workflows: [Build, Sealed]
     types: [completed]
   push:
     branches: [main]

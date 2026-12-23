@@ -1,0 +1,49 @@
+# Promotion to sealed (DESIGN §3): the newest main release of each build that
+# is 7 days old and has had no bug Issue filed since it was published is
+# copied to a sealed release, without rebuilding. Runs daily on its own; a
+# manual run takes an optional build name.
+name: Sealed
+
+on:
+  schedule:
+    - cron: '30 18 * * *'  # 03:30 JST
+  workflow_dispatch:
+    inputs:
+      build:
+        description: builds/<name> to consider (empty = every build with main pins)
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+  issues: read
+
+concurrency:
+  group: sealed
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    name: Promote to sealed
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Promote
+        env:
+          BUILD: ${{ inputs.build }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$BUILD" ]]; then
+            scripts/release/promote.sh "$BUILD"
+          else
+            scripts/release/promote.sh
+          fi

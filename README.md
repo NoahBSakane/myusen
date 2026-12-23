@@ -32,7 +32,9 @@ scripts/              ビルド・確認・台帳のスクリプト
 
 ## ビルド
 
-GitHub Actions の `Build` を手動で起動する(入力 `build` を空にすると全部)。成果物は pre-release に付く: sysupgrade イメージ、initramfs イメージ、manifest、sha256sums、pins-used.json、image-report.json、freshness.json、kmod フィード(`kmod-feed.tar.zst`)、バイナリのライセンス文。
+GitHub Actions の `Build` を手動で起動する(入力 `build` を空にすると全部)。毎日 03:00 JST の定期実行では、入力の指紋(`build-inputs.json`)が最新の main リリースと変わったビルドだけを組む。指紋は解決済みの pins、使う feature・device のファイル、ビルドに効くスクリプトから作る(`scripts/build/fingerprint.sh`)。成果物は pre-release に付く: sysupgrade イメージ、initramfs イメージ、manifest、sha256sums、pins-used.json、image-report.json、freshness.json、build-inputs.json、kmod フィード(`kmod-feed.tar.zst`)、バイナリのライセンス文。
+
+同じリポジトリの下書きでない pull request がビルド入力(`features/`・`devices/`・`builds/`・ビルド用スクリプト)を変えると、`PR Build` が影響するビルドをリリースせずに組み、`Checks` と同じコミットで通ったら承認なしでマージし、影響するビルドを main 向けに起動する(`scripts/build/affected.sh`)。文書だけの PR は自動マージしない。
 
 手元では、pins-main.json の SHA で OpenWrt ツリーを取り出してから:
 
@@ -52,10 +54,12 @@ scripts/check/image.sh buffalo_wxr-5950ax12-router /path/to/openwrt
 | チャンネル | 置き場 | 残す版 |
 | --- | --- | --- |
 | sealed | このリポジトリの Releases | 3 |
-| main | このリポジトリの pre-release | 3 |
+| main | このリポジトリの pre-release | 3 世代 + 8 日未満のもの |
 | lab(試験中) | https://github.com/NoahBSakane/umusen の Releases | 3 |
 
-`Pages` ワークフローが、両方の Releases から一覧ページと kmod フィードを組み立てて GitHub Pages に出す。動くのは `Build` の後と、毎日 1 回(変化が無ければ何もしない)。Pages は 1 GB までなので、フィードは各チャンネルの最新の版から順に、入る分だけ載せる。載らない分は Releases の `kmod-feed.tar.zst` にある。
+`Sealed` ワークフローが毎日 03:30 JST に、各ビルドの main リリースのうち公開から 7 日以上たち、公開後に `bug` ラベルの付いた Issue(PR を除く)が立っていない最新のものを選び、成果物をそのまま(再ビルドせず)sealed リリースにコピーする。タグは元の `<build>-main-<stamp>-<runid>` の `main` を `sealed` に替えたもので、同じ日の実行を繰り返しても二重に作らない。main が 3 世代を超えて残ることがあるのは、7 日経つ前に古い候補が消えないようにするため。実機の検証結果は記録の形式が決まるまで自動判定に入れていない。
+
+`Pages` ワークフローが、両方の Releases から一覧ページと kmod フィードを組み立てて GitHub Pages に出す。動くのは `Build` と `Sealed` の後と、毎日 1 回(変化が無ければ何もしない)。Pages は 1 GB までなので、フィードは各チャンネルの最新の版から順に、入る分だけ載せる。載らない分は Releases の `kmod-feed.tar.zst` にある。
 
 カーネルモジュールは、ルーターの上で、入っている版のフィードを指定して足す(コマンドは一覧ページにある)。
 

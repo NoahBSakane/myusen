@@ -1,8 +1,10 @@
 name: Build
 
 # One image per builds/<device>-<role>/, each built, checked and released on
-# its own (DESIGN §3: main and sealed move per build). For now started by hand;
-# the daily build-on-change and the promotion to sealed come later.
+# its own (DESIGN §3: main and sealed move per build). Every day at 03:00 JST
+# the schedule builds only the builds whose inputs changed since their newest
+# main release (scripts/build/changed.sh); a manual run still builds what it
+# is asked to. Promotion to sealed is done by sealed.yml.
 #
 # Started here it builds main. The lab channel is built by umusen, a public
 # repository that only holds the results: it calls this workflow, so its own
@@ -26,12 +28,18 @@ name: Build
 # The fixed signing key stays in this repository: a lab image is signed with a
 # key of its own and trusts its own kmod feed only.
 on:
+  schedule:
+    - cron: '0 18 * * *'  # 03:00 JST
   workflow_dispatch:
     inputs:
       build:
         description: builds/<name> to build (empty = every build)
         type: string
         default: ""
+      publish:
+        description: Publish and prune the release (off = verify only)
+        type: boolean
+        default: true
   workflow_call:
     inputs:
       build:
@@ -50,6 +58,10 @@ on:
         description: Its branch
         type: string
         default: main
+      publish:
+        description: Publish and prune the release (false = verify only, for pull requests)
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -65,6 +77,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       builds: ${{ steps.plan.outputs.builds }}
+      any: ${{ steps.plan.outputs.any }}
       builder_sha: ${{ steps.plan.outputs.builder_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -78,14 +91,28 @@ jobs:
         env:
           WANT: ${{ inputs.build }}
           CHANNEL: ${{ inputs.channel || 'main' }}
+          ONLY_CHANGED: ${{ github.event_name == 'schedule' }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          bash scripts/build/plan.sh "$WANT" "$CHANNEL" >>"$GITHUB_OUTPUT"
+          if [[ "$ONLY_CHANGED" == true ]]; then
+            raw="$(bash scripts/build/changed.sh)"
+          else
+            raw="$(bash scripts/build/plan.sh "$WANT" "$CHANNEL")"
+          fi
+          builds="$(sed -n 's/^builds=//p' <<<"$raw")"
+          any=true
+          if [[ "$builds" == '[]' ]]; then
+            any=false
+            builds='[""]'  # a matrix cannot be empty; the build job is skipped instead
+          fi
+          printf 'builds=%s\nany=%s\n' "$builds" "$any" >>"$GITHUB_OUTPUT"
           echo "builder_sha=$(git rev-parse HEAD)" >>"$GITHUB_OUTPUT"
 
   build:
     name: Build ${{ matrix.build }}
     needs: plan
+    if: needs.plan.outputs.any == 'true'
     runs-on: ubuntu-26.04
     # The job limit. The make step stops itself early enough to save ccache,
     # so a build that runs out of time is finished by re-running the job.
@@ -105,6 +132,7 @@ jobs:
       BUILDER_SHA: ${{ needs.plan.outputs.builder_sha }}
       GH_TOKEN: ${{ github.token }}
       REPO_PUBLIC: ${{ github.event.repository.private == false }}
+      PUBLISH: ${{ github.event_name == 'schedule' || inputs.publish }}
     steps:
       - name: Note the start time
         run: echo "JOB_START=$(date +%s)" >>"$GITHUB_ENV"
@@ -283,12 +311,13 @@ jobs:
 
       # Attestations need a public repository on GitHub's free plan.
       - name: Attest build provenance
-        if: github.event.repository.private == false
+        if: env.PUBLISH == 'true' && github.event.repository.private == false
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
         with:
           subject-path: release/assets/*
 
       - name: Publish pre-release
+        if: env.PUBLISH == 'true'
         run: |
           set -euo pipefail
           tag="$BUILD-$CHANNEL-$(date -u +%Y%m%dT%H%M%SZ)-$GITHUB_RUN_ID"
@@ -305,4 +334,13 @@ jobs:
           } >>"$GITHUB_STEP_SUMMARY"
 
       - name: Prune old pre-releases
-        run: bash builder/scripts/build/prune.sh "$BUILD-$CHANNEL-" 3
+        if: env.PUBLISH == 'true'
+        run: |
+          set -euo pipefail
+          # main keeps the releases younger than the sealed lag too, so that
+          # there is always a candidate left to promote (DESIGN §3).
+          if [[ "$CHANNEL" == main ]]; then
+            bash builder/scripts/build/prune.sh --retain-days 8 "$BUILD-$CHANNEL-" 3
+          else
+            bash builder/scripts/build/prune.sh "$BUILD-$CHANNEL-" 3
+          fi
