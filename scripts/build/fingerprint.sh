@@ -2,8 +2,9 @@
 # Print the fingerprint of the inputs of one build. The daily build uses it
 # to tell whether a build has changed since its last main release: it covers
 # the resolved pins (tree and feeds), the build's own config, the device and
-# feature files the build uses, and the scripts that shape the image.
-# Documentation and the files of other builds are left out.
+# feature files the build uses (with their executable bit), and the scripts
+# and the workflow that shape the image. Documentation, the comments of the
+# workflow and the files of other builds are left out.
 #
 # Usage: fingerprint.sh BUILD [CHANNEL] [PINS_JSON]
 #   CHANNEL defaults to main. PINS_JSON is a resolved pins file (pins.sh);
@@ -46,7 +47,10 @@ done < <(build::features "$BUILD")
 for f in "$ROOT"/scripts/build/*.sh "$ROOT/scripts/lib/common.sh" \
   "$ROOT/scripts/check/config.sh" "$ROOT/scripts/check/image.sh" \
   "$ROOT/.github/workflows/build.yml"; do
-  [[ -f "$f" ]] && printf '%s\n' "${f#"$ROOT"/}" >>"$work/files"
+  rel="${f#"$ROOT"/}"
+  if [[ -f "$f" ]] && { [[ "$rel" == .github/* ]] || build::is_input_script "$rel"; }; then
+    printf '%s\n' "$rel" >>"$work/files"
+  fi
 done
 
 # TESTING.md is the device's test log, not an input of the image.
@@ -62,8 +66,12 @@ LC_ALL=C sort -u -o "$work/list" "$work/list"
     f="$ROOT/$rel"
     if [[ -L "$f" ]]; then
       printf 'link %s -> %s\n' "$rel" "$(readlink "$f")"
+    elif [[ "$rel" == .github/* ]]; then
+      printf '%s %s\n' "$(sed '/^[[:space:]]*#/d' "$f" | sha256sum | cut -d' ' -f1)" "$rel"
     else
-      printf '%s %s\n' "$(sha256sum "$f" | cut -d' ' -f1)" "$rel"
+      mode=-
+      [[ ! -x "$f" ]] || mode=x
+      printf '%s %s %s\n' "$(sha256sum "$f" | cut -d' ' -f1)" "$mode" "$rel"
     fi
   done <"$work/list"
 } | sha256sum | cut -d' ' -f1

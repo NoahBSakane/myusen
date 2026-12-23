@@ -34,11 +34,14 @@ while IFS= read -r b; do
     changing+=("$b")
     continue
   fi
+  # The digest is the field collect.sh wrote into the file build-inputs.json,
+  # not the checksum GitHub keeps of the asset: download the file and read it.
   id="$(jq -r --arg t "$tag" '
     .[] | select(.tag_name == $t) | .assets[]? | select(.name == "build-inputs.json") | .id' "$work/releases.json" | head -n1)"
   remote=""
   if [[ -n "$id" ]]; then
-    remote="$(gh api -H 'Accept: application/octet-stream' "repos/$repo/releases/assets/$id" | jq -r '.digest // empty')"
+    gh api -H 'Accept: application/octet-stream' "repos/$repo/releases/assets/$id" >"$work/build-inputs.json"
+    remote="$(jq -r '.digest // empty' "$work/build-inputs.json" 2>/dev/null || true)"
   fi
   if [[ ! "$remote" =~ ^[0-9a-f]{64}$ ]]; then
     log::info "$b: $tag has no usable build-inputs.json; build"

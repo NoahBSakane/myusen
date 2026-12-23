@@ -55,5 +55,18 @@ build::features() {
   conf::get "$dir/build.conf" FEATURES | tr ' ' '\n' | sed '/^$/d'
 }
 
+# build::is_input_script PATH -> true for a script that shapes an image or
+# decides whether it may be released. The others under scripts/build/ only
+# choose what to build or tidy the releases. A new script counts as an input
+# until it is listed here.
+build::is_input_script() {
+  case "$1" in
+    scripts/build/affected.sh | scripts/build/changed.sh | scripts/build/fingerprint.sh | \
+      scripts/build/plan.sh | scripts/build/prune.sh) return 1 ;;
+    scripts/build/* | scripts/lib/* | scripts/check/config.sh | scripts/check/image.sh) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 # build::device NAME -> the devices/<device> name of the build.
 build::device() { conf::require "$(build::dir "$1")/build.conf" DEVICE; }

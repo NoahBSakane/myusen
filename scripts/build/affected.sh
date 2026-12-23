@@ -3,9 +3,9 @@
 # builds=["a","b"]. The paths changed between BASE and HEAD are mapped to the
 # builds of CHANNEL (default main): a feature to the builds that use it, a
 # device to the builds of that device, a build's own directory to that build,
-# a shared feeds file to the builds that include it, and the build scripts and
-# workflow to every build. Documentation, the watch, the pages and the tests
-# affect no build.
+# a shared feeds file to the builds that include it, and the scripts and the
+# workflow that shape the images to every build. Documentation, the pins of
+# other channels, the watch, the pages and the tests affect no build.
 #
 # Usage: affected.sh BASE HEAD [CHANNEL]
 # SPDX-License-Identifier: MIT
@@ -29,8 +29,12 @@ declare -A hit=()
 for b in "${all[@]}"; do hit[$b]=0; done
 
 for p in "${changed[@]}"; do
+  if build::is_input_script "$p"; then
+    for b in "${all[@]}"; do hit[$b]=1; done
+    continue
+  fi
   case "$p" in
-    scripts/build/* | scripts/lib/* | scripts/check/config.sh | scripts/check/image.sh | .github/workflows/build.yml)
+    .github/workflows/build.yml)
       for b in "${all[@]}"; do hit[$b]=1; done
       ;;
     builds/_shared/*)
@@ -57,6 +61,7 @@ for p in "${changed[@]}"; do
       done
       ;;
     builds/*)
+      [[ "$p" == */pins-*.json && "$p" != */"pins-$channel.json" ]] && continue
       rest="${p#builds/}"
       b="${rest%%/*}"
       if [[ -f "$ROOT/builds/$b/build.conf" && -f "$ROOT/builds/$b/pins-$channel.json" ]]; then hit[$b]=1; fi
