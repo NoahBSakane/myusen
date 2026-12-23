@@ -1541,38 +1541,49 @@ def has_status_function(node):
     return False
 
 
-def current_status(ctx):
-    if "__status__" in ctx:
-        return ctx["__status__"]
+def need_results(ctx):
     needs = ctx.get("needs")
-    if not isinstance(needs, dict) or not needs:
-        return "success"
+    if not isinstance(needs, dict):
+        return []
     results = []
     for entry in needs.values():
         if isinstance(entry, dict) and entry.get("result") is not None:
             results.append(entry["result"])
         else:
             results.append("success")
-    if any(result == "cancelled" for result in results):
-        return "cancelled"
-    if any(result == "failure" for result in results):
-        return "failure"
-    if all(result == "success" for result in results):
-        return "success"
-    return "skipped"
+    return results
+
+
+# success(), failure() and cancelled() are independent: a failed ancestor
+# makes failure() true even when the workflow was also cancelled.
+def status_success(ctx):
+    if "__status__" in ctx:
+        return ctx["__status__"] == "success"
+    return all(result == "success" for result in need_results(ctx))
+
+
+def status_failure(ctx):
+    if "__status__" in ctx:
+        return ctx["__status__"] == "failure"
+    return any(result == "failure" for result in need_results(ctx))
+
+
+def status_cancelled(ctx):
+    if "__status__" in ctx:
+        return ctx["__status__"] == "cancelled"
+    return any(result == "cancelled" for result in need_results(ctx))
 
 
 def call_function(name, args, ctx):
     key = name.lower()
-    status = current_status(ctx)
     if key == "always":
         return True
     if key == "success":
-        return status == "success"
+        return status_success(ctx)
     if key == "failure":
-        return status == "failure"
+        return status_failure(ctx)
     if key == "cancelled":
-        return status == "cancelled"
+        return status_cancelled(ctx)
     if key == "format":
         return fn_format(args)
     if key == "fromjson":
@@ -1709,7 +1720,7 @@ def expression_text(template):
 
 def eval_if(template, ctx):
     node = Parser(expression_text(template)).parse()
-    if not has_status_function(node) and current_status(ctx) != "success":
+    if not has_status_function(node) and not status_success(ctx):
         return False
     return is_truthy(eval_node(node, ctx))
 
@@ -1890,6 +1901,33 @@ def run_tests():
         ("always() on cancelled", "always()", "cancelled", True),
     ]:
         check(f"status function: {label}", evaluate(expression, need_ctx(result)), want)
+    for label, build, checks, expression, want in [
+        ("failure() on failure+cancelled", "failure", "cancelled", "failure()", True),
+        ("cancelled() on failure+cancelled", "failure", "cancelled", "cancelled()", True),
+        ("success() on failure+cancelled", "failure", "cancelled", "success()", False),
+        ("always() on failure+cancelled", "failure", "cancelled", "always()", True),
+        ("failure() on failure+skipped", "failure", "skipped", "failure()", True),
+        ("cancelled() on failure+skipped", "failure", "skipped", "cancelled()", False),
+        ("success() on failure+skipped", "failure", "skipped", "success()", False),
+        ("failure() on cancelled+skipped", "cancelled", "skipped", "failure()", False),
+        ("cancelled() on cancelled+skipped", "cancelled", "skipped", "cancelled()", True),
+        ("success() on cancelled+skipped", "cancelled", "skipped", "success()", False),
+        ("failure() on failure+success", "failure", "success", "failure()", True),
+        ("success() on failure+success", "failure", "success", "success()", False),
+        ("success() on all success", "success", "success", "success()", True),
+        ("failure() on all success", "success", "success", "failure()", False),
+        ("cancelled() on all success", "success", "success", "cancelled()", False),
+    ]:
+        ctx = {"needs": {"build": {"result": build}, "checks": {"result": checks}}}
+        check(f"status function: {label}", evaluate(expression, ctx), want)
+    mixed = {"needs": {"build": {"result": "failure", "outputs": {"x": "1"}},
+                       "checks": {"result": "cancelled"}}}
+    check("if with failure() on failure+cancelled needs",
+          eval_if("failure() && needs.build.outputs.x == '1'", mixed), True)
+    check("if with cancelled() on failure+cancelled needs",
+          eval_if("cancelled()", mixed), True)
+    check("implicit success on failure+cancelled needs",
+          eval_if("needs.build.outputs.x == '1'", mixed), False)
     check("failure() removes the implicit success rule",
           eval_if("failure() && needs.dep.outputs.x == '1'", need_ctx("failure")), True)
     check("always() removes the implicit success rule",
