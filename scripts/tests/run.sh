@@ -1188,32 +1188,13 @@ def step_run(data, job, name):
     bad.append(f"{job}: no step {name}")
     return ""
 
-# pr-build.yml: the concurrency group names the event, the decide job only
-# takes same-repository non-draft pull requests, and the Checks wait looks
-# at the tested commit only and skips runs waiting for approval.
+# pr-build.yml: the Checks wait looks at the tested commit only and skips
+# runs waiting for approval.
 pb = load("pr-build.yml")
-if "github.event_name" not in str((pb.get("concurrency") or {}).get("group", "")):
-    bad.append("pr-build.yml: concurrency group does not name the event")
-decide_if = str(((pb.get("jobs") or {}).get("decide") or {}).get("if", ""))
-for needle in ["github.event_name == 'workflow_dispatch'",
-               "github.event.pull_request.draft == false",
-               "github.event.pull_request.head.repo.full_name == github.repository"]:
-    if needle not in decide_if:
-        bad.append(f"pr-build.yml: decide if lacks {needle}")
 wait = step_run(pb, "merge", "Wait for Checks on the tested commit")
 for needle in ["head_sha=$HEAD_SHA", ".head_sha == $sha", '.conclusion != "action_required"']:
     if needle not in wait:
         bad.append(f"pr-build.yml: Checks wait lacks {needle}")
-
-# build.yml: only a dispatched PR build (publish=false, builder_ref set to a
-# branch other than main) gets a concurrency group of its own.
-b = load("build.yml")
-group = str((b.get("concurrency") or {}).get("group", ""))
-for needle in ["github.event_name == 'workflow_dispatch'", "!inputs.publish",
-               "inputs.builder_ref != ''", "inputs.builder_ref != 'main'",
-               "format('-pr-{0}', inputs.builder_ref)", "|| ''"]:
-    if needle not in group:
-        bad.append(f"build.yml: concurrency group lacks {needle}")
 
 # pages.yml: the Decide hash covers the inputs of the push paths.
 pg = load("pages.yml")
@@ -1235,9 +1216,959 @@ if bad:
     sys.exit(1)
 PY
 )"; then
-  ok "workflows: concurrency groups, Checks wait and Pages inputs"
+  ok "workflows: Checks wait and Pages inputs"
 else
-  ng "workflows: concurrency groups, Checks wait and Pages inputs" "$out"
+  ng "workflows: Checks wait and Pages inputs" "$out"
+fi
+
+# --- workflow expressions and shell decisions ----------------------------
+if out="$(python3 - "$SRC" <<'PY'
+import hashlib
+import json
+import math
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import tempfile
+
+import yaml
+
+
+class ExprError(Exception):
+    pass
+
+
+def tokenize(text):
+    tokens = []
+    i = 0
+    while i < len(text):
+        c = text[i]
+        if c.isspace():
+            i += 1
+            continue
+        if c == "'":
+            i += 1
+            buf = []
+            while i < len(text):
+                if text[i] == "'":
+                    if i + 1 < len(text) and text[i + 1] == "'":
+                        buf.append("'")
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                buf.append(text[i])
+                i += 1
+            else:
+                raise ExprError("unterminated string")
+            tokens.append(("str", "".join(buf)))
+            continue
+        if c.isdigit() or (c == "-" and i + 1 < len(text) and text[i + 1].isdigit()):
+            m = re.match(r"-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?", text[i:])
+            raw = m.group(0)
+            value = float(raw) if ("." in raw or "e" in raw.lower()) else int(raw)
+            tokens.append(("num", value))
+            i += len(raw)
+            continue
+        if c.isalpha() or c == "_":
+            m = re.match(r"[A-Za-z_][A-Za-z0-9_-]*", text[i:])
+            raw = m.group(0)
+            tokens.append(("ident", raw))
+            i += len(raw)
+            continue
+        two = text[i:i + 2]
+        if two in ("==", "!=", "<=", ">=", "&&", "||"):
+            tokens.append(("op", two))
+            i += 2
+            continue
+        if c in "()[],.!<>":
+            tokens.append(("op", c))
+            i += 1
+            continue
+        raise ExprError(f"unexpected character {c!r}")
+    tokens.append(("eof", None))
+    return tokens
+
+
+class Parser:
+    def __init__(self, text):
+        self.tokens = tokenize(text)
+        self.pos = 0
+
+    def peek(self):
+        return self.tokens[self.pos]
+
+    def next(self):
+        tok = self.tokens[self.pos]
+        self.pos += 1
+        return tok
+
+    def match_op(self, op):
+        if self.peek() == ("op", op):
+            self.pos += 1
+            return True
+        return False
+
+    def expect_op(self, op):
+        if not self.match_op(op):
+            raise ExprError(f"expected {op!r} at {self.peek()!r}")
+
+    def parse(self):
+        node = self.parse_or()
+        if self.peek()[0] != "eof":
+            raise ExprError(f"unexpected token {self.peek()!r}")
+        return node
+
+    def parse_or(self):
+        node = self.parse_and()
+        while self.match_op("||"):
+            node = ("binary", "||", node, self.parse_and())
+        return node
+
+    def parse_and(self):
+        node = self.parse_equality()
+        while self.match_op("&&"):
+            node = ("binary", "&&", node, self.parse_equality())
+        return node
+
+    def parse_equality(self):
+        node = self.parse_relational()
+        while self.peek()[0] == "op" and self.peek()[1] in ("==", "!="):
+            op = self.next()[1]
+            node = ("binary", op, node, self.parse_relational())
+        return node
+
+    def parse_relational(self):
+        node = self.parse_unary()
+        while self.peek()[0] == "op" and self.peek()[1] in ("<", "<=", ">", ">="):
+            op = self.next()[1]
+            node = ("binary", op, node, self.parse_unary())
+        return node
+
+    def parse_unary(self):
+        if self.match_op("!"):
+            return ("not", self.parse_unary())
+        return self.parse_postfix()
+
+    def parse_postfix(self):
+        node = self.parse_primary()
+        while True:
+            if self.match_op("."):
+                tok = self.next()
+                if tok[0] != "ident":
+                    raise ExprError(f"expected property name after '.' at {tok!r}")
+                node = ("member", node, ("lit", tok[1]))
+            elif self.match_op("["):
+                key = self.parse_or()
+                self.expect_op("]")
+                node = ("member", node, key)
+            else:
+                return node
+
+    def parse_primary(self):
+        tok = self.next()
+        if tok[0] in ("str", "num"):
+            return ("lit", tok[1])
+        if tok[0] == "ident":
+            name = tok[1]
+            if name == "null":
+                return ("lit", None)
+            if name == "true":
+                return ("lit", True)
+            if name == "false":
+                return ("lit", False)
+            if self.match_op("("):
+                args = []
+                if not self.match_op(")"):
+                    args.append(self.parse_or())
+                    while self.match_op(","):
+                        args.append(self.parse_or())
+                    self.expect_op(")")
+                return ("call", name, args)
+            return ("ref", name)
+        if tok == ("op", "("):
+            node = self.parse_or()
+            self.expect_op(")")
+            return node
+        raise ExprError(f"unexpected token {tok!r}")
+
+
+def is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def is_nan(value):
+    return isinstance(value, float) and math.isnan(value)
+
+
+def to_number(value):
+    if value is None:
+        return 0
+    if isinstance(value, bool):
+        return 1 if value else 0
+    if is_number(value):
+        return value
+    if isinstance(value, str):
+        if value == "":
+            return 0
+        if not re.fullmatch(r"-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?", value):
+            return float("nan")
+        return float(value)
+    return float("nan")
+
+
+def is_truthy(value):
+    if value is None or value is False:
+        return False
+    if value is True:
+        return True
+    if is_number(value):
+        return value != 0 and not is_nan(value)
+    if isinstance(value, str):
+        return value != ""
+    return True
+
+
+def values_equal(a, b):
+    if isinstance(a, str) and isinstance(b, str):
+        return a.casefold() == b.casefold()
+    if a is None and b is None:
+        return True
+    if isinstance(a, bool) and isinstance(b, bool):
+        return a == b
+    if is_number(a) and is_number(b):
+        if is_nan(a) or is_nan(b):
+            return False
+        return a == b
+    if isinstance(a, (list, dict)) or isinstance(b, (list, dict)):
+        return a is b
+    na, nb = to_number(a), to_number(b)
+    if is_nan(na) or is_nan(nb):
+        return False
+    return na == nb
+
+
+def compare_relational(a, b, op):
+    if isinstance(a, str) and isinstance(b, str):
+        x, y = a.casefold(), b.casefold()
+    else:
+        x, y = to_number(a), to_number(b)
+        if is_nan(x) or is_nan(y):
+            return False
+    if op == "<":
+        return x < y
+    if op == "<=":
+        return x <= y
+    if op == ">":
+        return x > y
+    return x >= y
+
+
+def to_string(value):
+    if value is None:
+        return ""
+    if value is True:
+        return "true"
+    if value is False:
+        return "false"
+    if isinstance(value, str):
+        return value
+    if isinstance(value, float):
+        if is_nan(value):
+            return "NaN"
+        if value.is_integer():
+            return str(int(value))
+        return repr(value)
+    if isinstance(value, int):
+        return str(value)
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def fn_format(args):
+    fmt = to_string(args[0]) if args else ""
+    values = args[1:]
+    out = []
+    i = 0
+    while i < len(fmt):
+        if fmt.startswith("{{", i):
+            out.append("{")
+            i += 2
+        elif fmt.startswith("}}", i):
+            out.append("}")
+            i += 2
+        elif fmt[i] == "{":
+            j = fmt.find("}", i)
+            if j < 0:
+                raise ExprError("unterminated format placeholder")
+            spec = fmt[i + 1:j]
+            if not spec.isdigit():
+                raise ExprError(f"bad format placeholder {{{spec}}}")
+            idx = int(spec)
+            out.append(to_string(values[idx]) if idx < len(values) else "")
+            i = j + 1
+        else:
+            out.append(fmt[i])
+            i += 1
+    return "".join(out)
+
+
+def call_function(name, args, ctx):
+    key = name.lower()
+    status = ctx.get("__status__", "success")
+    if key == "always":
+        return True
+    if key == "success":
+        return status == "success"
+    if key == "failure":
+        return status == "failure"
+    if key == "cancelled":
+        return status == "cancelled"
+    if key == "format":
+        return fn_format(args)
+    if key == "fromjson":
+        value = args[0] if args else None
+        if isinstance(value, str):
+            return json.loads(value)
+        return value
+    if key == "tojson":
+        value = args[0] if args else None
+        return json.dumps(value, ensure_ascii=False, indent=2)
+    if key == "contains":
+        search = args[0] if len(args) > 0 else None
+        item = args[1] if len(args) > 1 else None
+        if isinstance(search, list):
+            return any(values_equal(x, item) for x in search)
+        return to_string(item).casefold() in to_string(search).casefold()
+    if key == "startswith":
+        search = args[0] if len(args) > 0 else None
+        value = args[1] if len(args) > 1 else None
+        return to_string(search).casefold().startswith(to_string(value).casefold())
+    if key == "endswith":
+        search = args[0] if len(args) > 0 else None
+        value = args[1] if len(args) > 1 else None
+        return to_string(search).casefold().endswith(to_string(value).casefold())
+    if key == "join":
+        array = args[0] if len(args) > 0 else []
+        sep = to_string(args[1]) if len(args) > 1 else ","
+        if not isinstance(array, list):
+            return to_string(array)
+        return sep.join(to_string(x) for x in array)
+    raise ExprError(f"unknown function {name}")
+
+
+def get_member(obj, key):
+    if obj is None:
+        return None
+    if isinstance(obj, dict):
+        if key in obj:
+            return obj[key]
+        return None
+    if isinstance(obj, list):
+        if is_number(key) and float(key).is_integer():
+            idx = int(key)
+            if 0 <= idx < len(obj):
+                return obj[idx]
+        return None
+    return None
+
+
+def eval_node(node, ctx):
+    kind = node[0]
+    if kind == "lit":
+        return node[1]
+    if kind == "ref":
+        return ctx.get(node[1])
+    if kind == "member":
+        return get_member(eval_node(node[1], ctx), eval_node(node[2], ctx))
+    if kind == "not":
+        return not is_truthy(eval_node(node[1], ctx))
+    if kind == "call":
+        args = [eval_node(arg, ctx) for arg in node[2]]
+        return call_function(node[1], args, ctx)
+    if kind == "binary":
+        op, left, right = node[1], node[2], node[3]
+        if op == "&&":
+            lv = eval_node(left, ctx)
+            return lv if not is_truthy(lv) else eval_node(right, ctx)
+        if op == "||":
+            lv = eval_node(left, ctx)
+            return lv if is_truthy(lv) else eval_node(right, ctx)
+        lv, rv = eval_node(left, ctx), eval_node(right, ctx)
+        if op == "==":
+            return values_equal(lv, rv)
+        if op == "!=":
+            return not values_equal(lv, rv)
+        return compare_relational(lv, rv, op)
+    raise ExprError(f"bad node {node!r}")
+
+
+def evaluate(text, ctx):
+    return eval_node(Parser(text).parse(), ctx)
+
+
+def interpolate(template, ctx):
+    if not isinstance(template, str):
+        return to_string(template)
+    out = []
+    pos = 0
+    for m in re.finditer(r"\$\{\{(.*?)\}\}", template, re.S):
+        out.append(template[pos:m.start()])
+        out.append(to_string(evaluate(m.group(1).strip(), ctx)))
+        pos = m.end()
+    out.append(template[pos:])
+    return "".join(out)
+
+
+def expression_text(template):
+    if not isinstance(template, str):
+        return None
+    m = re.fullmatch(r"\s*\$\{\{(.*?)\}\}\s*", template, re.S)
+    if m:
+        return m.group(1).strip()
+    return template.strip()
+
+
+def eval_if(template, ctx):
+    return is_truthy(evaluate(expression_text(template), ctx))
+
+
+def eval_env(template, ctx):
+    return interpolate(template, ctx)
+
+
+def workflow(root, name):
+    return yaml.safe_load((root / ".github" / "workflows" / name).read_text(encoding="utf-8")) or {}
+
+
+def at(obj, *path):
+    cur = obj
+    for part in path:
+        if isinstance(cur, list):
+            cur = cur[part]
+        else:
+            if part not in cur:
+                raise KeyError(f"missing {part!r} in {cur!r}")
+            cur = cur[part]
+    return cur
+
+
+def find_step(data, job, *, step_id=None, name=None, uses=None):
+    for step in at(data, "jobs", job, "steps") or []:
+        if not isinstance(step, dict):
+            continue
+        if step_id is not None and step.get("id") == step_id:
+            return step
+        if name is not None and step.get("name") == name:
+            return step
+        if uses is not None and str(step.get("uses", "")).startswith(uses):
+            return step
+    raise KeyError(f"no step in {job}: id={step_id} name={name} uses={uses}")
+
+
+def needs_set(value):
+    if value is None:
+        return set()
+    if isinstance(value, list):
+        return set(value)
+    return {value}
+
+
+def build_ctx(event_name, *, channel=None, build=None, publish=None, builder_ref=None,
+              ref="refs/heads/main", private=False, repository="NoahBSakane/myusen"):
+    inputs = {}
+    if channel is not None:
+        inputs["channel"] = channel
+    if build is not None:
+        inputs["build"] = build
+    if publish is not None:
+        inputs["publish"] = publish
+    if builder_ref is not None:
+        inputs["builder_ref"] = builder_ref
+    return {
+        "github": {
+            "event_name": event_name,
+            "ref": ref,
+            "repository": repository,
+            "sha": "1111111111111111111111111111111111111111",
+            "event": {"repository": {"private": private}},
+        },
+        "inputs": inputs,
+    }
+
+
+def with_status(ctx, status):
+    out = dict(ctx)
+    out["__status__"] = status
+    return out
+
+
+def run_step_script(script, cwd, env_extra):
+    env = os.environ.copy()
+    env.update(env_extra)
+    return subprocess.run(["bash", "-c", script], cwd=cwd, env=env, text=True,
+                          capture_output=True)
+
+
+def parse_github_output(path):
+    result = {}
+    for line in pathlib.Path(path).read_text(encoding="utf-8").splitlines():
+        if "=" in line:
+            key, value = line.split("=", 1)
+            result[key] = value
+    return result
+
+
+def run_tests():
+    root = pathlib.Path(sys.argv[1])
+    bad = []
+
+    def check(label, got, want):
+        if got != want:
+            bad.append(f"{label}: got {got!r}, want {want!r}")
+
+    # --- evaluator rules from the Actions expression specification ---
+    check("&& returns the left operand when falsy", evaluate("'' && 'x'", {}), "")
+    check("&& returns the right operand when truthy", evaluate("'a' && 'x'", {}), "x")
+    check("|| returns the left operand when truthy", evaluate("'a' || 'x'", {}), "a")
+    check("|| returns the right operand when falsy", evaluate("'' || 'x'", {}), "x")
+    check("string comparison ignores case", evaluate("'ABC' == 'abc'", {}), True)
+    check("null equals empty string", evaluate("null == ''", {}), True)
+    check("null equals zero", evaluate("null == 0", {}), True)
+    check("false equals zero", evaluate("false == 0", {}), True)
+    check("true equals one", evaluate("true == 1", {}), True)
+    check("numeric string equals number", evaluate("'1' == 1", {}), True)
+    check("string true does not equal boolean true", evaluate("'true' == true", {}), False)
+    check("non-number string is not equal to zero", evaluate("'x' == 0", {}), False)
+    check("toJSON and fromJSON round trip", evaluate("fromJSON(toJSON(fromJSON('[1, \"a\"]')))", {}), [1, "a"])
+    check("format replaces placeholders", evaluate("format('-pr-{0}-{1}', 'a', 2)", {}), "-pr-a-2")
+
+    # --- build.yml ---
+    b = workflow(root, "build.yml")
+    group_t = at(b, "concurrency", "group")
+    check("build concurrency on schedule",
+          interpolate(group_t, build_ctx("schedule")),
+          "build-refs/heads/main-main-all")
+    check("build concurrency on push from the lab caller",
+          interpolate(group_t, build_ctx("push", channel="lab", build="", publish=True, builder_ref="main")),
+          "build-refs/heads/main-lab-all")
+    check("build concurrency on manual publish=true",
+          interpolate(group_t, build_ctx("workflow_dispatch", build="", publish=True)),
+          "build-refs/heads/main-main-all")
+    check("build concurrency on manual publish=false",
+          interpolate(group_t, build_ctx("workflow_dispatch", build="b1", publish=False)),
+          "build-refs/heads/main-main-b1")
+    check("build concurrency on manual publish=false with builder_ref main",
+          interpolate(group_t, build_ctx("workflow_dispatch", build="b1", publish=False, builder_ref="main")),
+          "build-refs/heads/main-main-b1")
+    check("build concurrency on a pull_request call",
+          interpolate(group_t, build_ctx("pull_request", channel="main", build="b1", publish=False,
+                                         builder_ref="1111111111111111111111111111111111111111",
+                                         ref="refs/pull/1/merge")),
+          "build-refs/pull/1/merge-main-b1")
+    check("build concurrency on a dispatched PR Build",
+          interpolate(group_t, build_ctx("workflow_dispatch", channel="main", build="b1", publish=False,
+                                         builder_ref="1111111111111111111111111111111111111111")),
+          "build-refs/heads/main-main-b1-pr-1111111111111111111111111111111111111111")
+
+    plan_step = find_step(b, "plan", step_id="plan")
+    only_t = at(plan_step, "env", "ONLY_CHANGED")
+    check("build ONLY_CHANGED on its own schedule", eval_env(only_t, build_ctx("schedule")), "true")
+    check("build ONLY_CHANGED on a called schedule", eval_env(only_t, build_ctx("schedule", channel="lab")), "false")
+    check("build ONLY_CHANGED on a push call", eval_env(only_t, build_ctx("push", channel="lab")), "false")
+    check("build ONLY_CHANGED on manual dispatch", eval_env(only_t, build_ctx("workflow_dispatch")), "false")
+
+    publish_t = at(b, "jobs", "build", "env", "PUBLISH")
+    check("build PUBLISH on its own schedule", eval_env(publish_t, build_ctx("schedule")), "true")
+    check("build PUBLISH on a called schedule with publish=true",
+          eval_env(publish_t, build_ctx("schedule", channel="lab", publish=True)), "true")
+    check("build PUBLISH on a called schedule with publish=false",
+          eval_env(publish_t, build_ctx("schedule", channel="lab", publish=False)), "false")
+    check("build PUBLISH on manual dispatch with publish=true",
+          eval_env(publish_t, build_ctx("workflow_dispatch", publish=True)), "true")
+    check("build PUBLISH on manual dispatch with publish=false",
+          eval_env(publish_t, build_ctx("workflow_dispatch", publish=False)), "false")
+    check("build PUBLISH on a push call with publish=true",
+          eval_env(publish_t, build_ctx("push", channel="lab", publish=True)), "true")
+    check("build PUBLISH on a push call with publish=false",
+          eval_env(publish_t, build_ctx("push", channel="lab", publish=False)), "false")
+    check("build PUBLISH on a pull_request call",
+          eval_env(publish_t, build_ctx("pull_request", channel="main", publish=False)), "false")
+
+    build_if = at(b, "jobs", "build", "if")
+    check("build job runs when any is true",
+          eval_if(build_if, {"needs": {"plan": {"outputs": {"any": "true"}}}}), True)
+    check("build job is skipped when any is false",
+          eval_if(build_if, {"needs": {"plan": {"outputs": {"any": "false"}}}}), False)
+
+    matrix_t = at(b, "jobs", "build", "strategy", "matrix", "build")
+    check("build matrix parses the JSON list",
+          evaluate(expression_text(matrix_t), {"needs": {"plan": {"outputs": {"builds": '["b1","b2"]'}}}}),
+          ["b1", "b2"])
+
+    save_sources_if = at(find_step(b, "build", name="Save sources"), "if")
+    for label, env_publish, grew, want in [
+        ("publish and grew", "true", "1", True),
+        ("publish and no growth", "true", "0", False),
+        ("no publish", "false", "1", False),
+    ]:
+        check(f"build Save sources if: {label}",
+              eval_if(save_sources_if, {"env": {"PUBLISH": env_publish},
+                                        "steps": {"download": {"outputs": {"grew": grew}}}}),
+              want)
+
+    save_ccache_if = at(find_step(b, "build", name="Save ccache"), "if")
+    for label, status, env_publish, outcome, want in [
+        ("success", "success", "true", "success", True),
+        ("always runs on failure", "failure", "true", "success", True),
+        ("no publish", "success", "false", "success", False),
+        ("ccache failed", "success", "true", "failure", False),
+    ]:
+        check(f"build Save ccache if: {label}",
+              eval_if(save_ccache_if, with_status(
+                  {"env": {"PUBLISH": env_publish},
+                   "steps": {"ccache": {"outcome": outcome}}}, status)),
+              want)
+
+    upload_logs_if = at(find_step(b, "build", name="Upload build logs"), "if")
+    for label, status, outcome, want in [
+        ("failed make", "failure", "failure", True),
+        ("successful run", "success", "failure", False),
+        ("successful make", "failure", "success", False),
+    ]:
+        check(f"build Upload build logs if: {label}",
+              eval_if(upload_logs_if, with_status(
+                  {"steps": {"make": {"outcome": outcome}}}, status)),
+              want)
+
+    attest_if = at(find_step(b, "build", name="Attest build provenance"), "if")
+    for label, env_publish, private, want in [
+        ("public repo", "true", False, True),
+        ("private repo", "true", True, False),
+        ("no publish", "false", False, False),
+    ]:
+        check(f"build Attest if: {label}",
+              eval_if(attest_if, {"env": {"PUBLISH": env_publish},
+                                  "github": {"event": {"repository": {"private": private}}}}),
+              want)
+
+    for step_name in ("Publish pre-release", "Prune old pre-releases"):
+        step_if = at(find_step(b, "build", name=step_name), "if")
+        check(f"build {step_name} if: publish", eval_if(step_if, {"env": {"PUBLISH": "true"}}), True)
+        check(f"build {step_name} if: no publish", eval_if(step_if, {"env": {"PUBLISH": "false"}}), False)
+
+    # --- pr-build.yml ---
+    pb = workflow(root, "pr-build.yml")
+    pb_group = at(pb, "concurrency", "group")
+    check("pr-build concurrency on pull_request",
+          interpolate(pb_group, {"github": {"event_name": "pull_request",
+                                            "event": {"pull_request": {"number": 42}}},
+                                 "inputs": {}}),
+          "pr-build-pull_request-42")
+    check("pr-build concurrency on workflow_dispatch",
+          interpolate(pb_group, {"github": {"event_name": "workflow_dispatch",
+                                            "event": {}},
+                                 "inputs": {"pr": "42"}}),
+          "pr-build-workflow_dispatch-42")
+
+    decide_if = at(pb, "jobs", "decide", "if")
+    repo = "NoahBSakane/myusen"
+    for label, ctx, want in [
+        ("dispatched",
+         {"github": {"event_name": "workflow_dispatch", "repository": repo, "event": {}}}, True),
+        ("same repository non-draft",
+         {"github": {"event_name": "pull_request", "repository": repo,
+                     "event": {"pull_request": {"draft": False,
+                                                "head": {"repo": {"full_name": repo}}}}}}, True),
+        ("fork",
+         {"github": {"event_name": "pull_request", "repository": repo,
+                     "event": {"pull_request": {"draft": False,
+                                                "head": {"repo": {"full_name": "other/r"}}}}}}, False),
+        ("draft",
+         {"github": {"event_name": "pull_request", "repository": repo,
+                     "event": {"pull_request": {"draft": True,
+                                                "head": {"repo": {"full_name": repo}}}}}}, False),
+        ("draft fork",
+         {"github": {"event_name": "pull_request", "repository": repo,
+                     "event": {"pull_request": {"draft": True,
+                                                "head": {"repo": {"full_name": "other/r"}}}}}}, False),
+    ]:
+        check(f"pr-build decide if: {label}", eval_if(decide_if, ctx), want)
+
+    main_checkout_if = at(find_step(pb, "decide", uses="actions/checkout"), "if")
+    check("pr-build main checkout if: dispatch",
+          eval_if(main_checkout_if, {"github": {"event_name": "workflow_dispatch"}}), True)
+    check("pr-build main checkout if: pull_request",
+          eval_if(main_checkout_if, {"github": {"event_name": "pull_request"}}), False)
+
+    start_checks_if = at(pb, "jobs", "start-checks", "if")
+    check("pr-build start-checks if: any true",
+          eval_if(start_checks_if, {"needs": {"decide": {"outputs": {"any": "true"}}}}), True)
+    check("pr-build start-checks if: any false",
+          eval_if(start_checks_if, {"needs": {"decide": {"outputs": {"any": "false"}}}}), False)
+
+    dispatch_checks_if = at(find_step(pb, "start-checks", name="Dispatch Checks"), "if")
+    for label, event_name, by_hand, want in [
+        ("dispatch automatic", "workflow_dispatch", "false", True),
+        ("dispatch by hand", "workflow_dispatch", "true", False),
+        ("pull_request automatic", "pull_request", "false", False),
+        ("pull_request by hand", "pull_request", "true", False),
+    ]:
+        check(f"pr-build Dispatch Checks if: {label}",
+              eval_if(dispatch_checks_if, {"github": {"event_name": event_name},
+                                           "needs": {"decide": {"outputs": {"by_hand": by_hand}}}}),
+              want)
+
+    pb_build_if = at(pb, "jobs", "build", "if")
+    check("pr-build build if: any true",
+          eval_if(pb_build_if, {"needs": {"decide": {"outputs": {"any": "true"}}}}), True)
+    check("pr-build build if: any false",
+          eval_if(pb_build_if, {"needs": {"decide": {"outputs": {"any": "false"}}}}), False)
+
+    pb_matrix_t = at(pb, "jobs", "build", "strategy", "matrix", "build")
+    check("pr-build matrix parses the JSON list",
+          evaluate(expression_text(pb_matrix_t),
+                   {"needs": {"decide": {"outputs": {"builds": '["b1"]'}}}}),
+          ["b1"])
+
+    merge_if = at(pb, "jobs", "merge", "if")
+    for label, any_value, by_hand, want in [
+        ("automatic merge", "true", "false", True),
+        ("by hand is not merged", "true", "true", False),
+        ("nothing affected is not merged", "false", "false", False),
+        ("nothing affected and by hand", "false", "true", False),
+    ]:
+        check(f"pr-build merge if: {label}",
+              eval_if(merge_if, {"needs": {"decide": {"outputs": {"any": any_value,
+                                                                   "by_hand": by_hand}}}}),
+              want)
+
+    check("pr-build start-checks needs decide",
+          needs_set(at(pb, "jobs", "start-checks", "needs")), {"decide"})
+    check("pr-build build needs decide",
+          needs_set(at(pb, "jobs", "build", "needs")), {"decide"})
+    check("pr-build merge needs decide, build and start-checks",
+          needs_set(at(pb, "jobs", "merge", "needs")), {"decide", "build", "start-checks"})
+
+    start_builds_if = at(find_step(pb, "merge", name="Start the affected builds on main"), "if")
+    check("pr-build Start affected builds if: merged",
+          eval_if(start_builds_if, {"steps": {"merge": {"outputs": {"merged": "true"}}}}), True)
+    check("pr-build Start affected builds if: not merged",
+          eval_if(start_builds_if, {"steps": {"merge": {"outputs": {"merged": "false"}}}}), False)
+
+    # --- pages.yml ---
+    pg = workflow(root, "pages.yml")
+    pages_group = at(pg, "concurrency", "group")
+    check("pages concurrency on pull_request",
+          interpolate(pages_group, {"github": {"event_name": "pull_request",
+                                               "ref": "refs/pull/7/merge"}}),
+          "pages-refs/pull/7/merge")
+    for event_name in ("push", "schedule", "workflow_run", "workflow_dispatch"):
+        check(f"pages concurrency on {event_name}",
+              interpolate(pages_group, {"github": {"event_name": event_name,
+                                                   "ref": "refs/heads/main"}}),
+              "pages-site")
+
+    assemble_if = at(find_step(pg, "site", step_id="assemble"), "if")
+    upload_if = at(find_step(pg, "site", name="Upload the site"), "if")
+    deploy_if = at(pg, "jobs", "deploy", "if")
+    for label, assemble, deploy in [
+        ("pull_request", "true", "false"),
+        ("schedule changed", "true", "true"),
+        ("schedule unchanged", "false", "false"),
+    ]:
+        ctx = {"steps": {"decide": {"outputs": {"assemble": assemble, "deploy": deploy}}},
+               "needs": {"site": {"outputs": {"deploy": deploy}}}}
+        check(f"pages assemble if: {label}", eval_if(assemble_if, ctx), assemble == "true")
+        check(f"pages upload if: {label}", eval_if(upload_if, ctx), deploy == "true")
+        check(f"pages deploy if: {label}", eval_if(deploy_if, ctx), deploy == "true")
+
+    # --- sealed.yml ---
+    sealed = workflow(root, "sealed.yml")
+    sealed_build_t = at(find_step(sealed, "promote", name="Promote"), "env", "BUILD")
+    check("sealed BUILD without an input", eval_env(sealed_build_t, {"inputs": {}}), "")
+    check("sealed BUILD with an empty input", eval_env(sealed_build_t, {"inputs": {"build": ""}}), "")
+    check("sealed BUILD with a build", eval_env(sealed_build_t, {"inputs": {"build": "b1"}}), "b1")
+
+    # --- watch.yml ---
+    watch = workflow(root, "watch.yml")
+    pins_if = at(find_step(watch, "watch", name="Start PR Build for the pin update"), "if")
+    check("watch pin build if: a pull request number",
+          eval_if(pins_if, {"steps": {"pins": {"outputs": {"pr": "12"}}}}), True)
+    check("watch pin build if: no pull request",
+          eval_if(pins_if, {"steps": {"pins": {"outputs": {"pr": ""}}}}), False)
+    check("watch pin build if: missing output",
+          eval_if(pins_if, {"steps": {"pins": {"outputs": {}}}}), False)
+
+    # --- shell decisions embedded in the workflows ---
+    with tempfile.TemporaryDirectory() as tmp:
+        td = pathlib.Path(tmp)
+        # build.yml Plan step: ONLY_CHANGED picks changed.sh, otherwise plan.sh.
+        (td / "scripts/build").mkdir(parents=True)
+        changed = td / "scripts/build/changed.sh"
+        changed.write_text(
+            "#!/usr/bin/env bash\n"
+            "printf 'changed argc=%s args=%s\\n' \"$#\" \"$*\" >>\"$FAKE_LOG\"\n"
+            "printf 'builds=[\"b1\"]\\n'\n", encoding="utf-8")
+        plan = td / "scripts/build/plan.sh"
+        plan.write_text(
+            "#!/usr/bin/env bash\n"
+            "printf 'plan argc=%s args=%s\\n' \"$#\" \"$*\" >>\"$FAKE_LOG\"\n"
+            "if [[ \"${FAKE_PLAN_EMPTY:-}\" == 1 ]]; then printf 'builds=[]\\n'; else printf 'builds=[\"b2\"]\\n'; fi\n",
+            encoding="utf-8")
+        fakebin = td / "fakebin"
+        fakebin.mkdir()
+        git = fakebin / "git"
+        git.write_text("#!/usr/bin/env bash\nprintf '%s\\n' '1111111111111111111111111111111111111111'\n",
+                       encoding="utf-8")
+        for f in (changed, plan, git):
+            f.chmod(0o755)
+        plan_run = at(plan_step, "run")
+        plan_env_t = at(plan_step, "env")
+        for label, ctx, extra, want_builds, want_any, want_log in [
+            ("schedule", build_ctx("schedule"), {},
+             '["b1"]', "true", ["changed argc=0 args="]),
+            ("manual", build_ctx("workflow_dispatch", build="b1", publish=True), {},
+             '["b2"]', "true", ["plan argc=2 args=b1 main"]),
+            ("manual empty", build_ctx("workflow_dispatch", build="", publish=True),
+             {"FAKE_PLAN_EMPTY": "1"}, '[""]', "false", ["plan argc=2 args= main"]),
+        ]:
+            outfile = td / f"build-out-{label.replace(' ', '-')}"
+            logfile = td / f"build-log-{label.replace(' ', '-')}"
+            outfile.write_text("", encoding="utf-8")
+            logfile.write_text("", encoding="utf-8")
+            env_extra = {
+                "WANT": eval_env(plan_env_t["WANT"], ctx),
+                "CHANNEL": eval_env(plan_env_t["CHANNEL"], ctx),
+                "ONLY_CHANGED": eval_env(plan_env_t["ONLY_CHANGED"], ctx),
+                "GITHUB_OUTPUT": str(outfile),
+                "FAKE_LOG": str(logfile),
+                "PATH": f"{fakebin}:{os.environ['PATH']}",
+            }
+            env_extra.update(extra)
+            result = run_step_script(plan_run, td, env_extra)
+            if result.returncode != 0:
+                bad.append(f"build Plan shell {label}: exit {result.returncode}: {result.stderr.strip()}")
+                continue
+            outputs = parse_github_output(outfile)
+            check(f"build Plan shell {label}: builds", outputs.get("builds"), want_builds)
+            check(f"build Plan shell {label}: any", outputs.get("any"), want_any)
+            check(f"build Plan shell {label}: called script", logfile.read_text(encoding="utf-8").splitlines(), want_log)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        td = pathlib.Path(tmp)
+        # sealed.yml Promote step: an input build passes the build, empty passes nothing.
+        (td / "scripts/release").mkdir(parents=True)
+        promote = td / "scripts/release/promote.sh"
+        promote.write_text(
+            "#!/usr/bin/env bash\n"
+            "printf 'argc=%s args=%s\\n' \"$#\" \"$*\" >>\"$FAKE_LOG\"\n", encoding="utf-8")
+        promote.chmod(0o755)
+        promote_run = at(find_step(sealed, "promote", name="Promote"), "run")
+        for label, inputs, want_log in [
+            ("no input", {}, ["argc=0 args="]),
+            ("empty input", {"build": ""}, ["argc=0 args="]),
+            ("build input", {"build": "b1"}, ["argc=1 args=b1"]),
+        ]:
+            outfile = td / f"sealed-log-{label.replace(' ', '-')}"
+            outfile.write_text("", encoding="utf-8")
+            env_extra = {
+                "BUILD": eval_env(sealed_build_t, {"inputs": inputs}),
+                "FAKE_LOG": str(outfile),
+            }
+            result = run_step_script(promote_run, td, env_extra)
+            if result.returncode != 0:
+                bad.append(f"sealed Promote shell {label}: exit {result.returncode}: {result.stderr.strip()}")
+                continue
+            check(f"sealed Promote shell {label}", outfile.read_text(encoding="utf-8").splitlines(), want_log)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        td = pathlib.Path(tmp)
+        # pages.yml Decide step: event and has_pages pick assemble and deploy.
+        (td / "scripts/pages").mkdir(parents=True)
+        (td / "scripts/pages/page.jq").write_text("x", encoding="utf-8")
+        (td / "scripts/lib").mkdir(parents=True)
+        (td / "scripts/lib/common.sh").write_text("x", encoding="utf-8")
+        (td / ".github/workflows").mkdir(parents=True)
+        (td / ".github/workflows/pages.yml").write_text("x", encoding="utf-8")
+        (td / "builds/b1").mkdir(parents=True)
+        (td / "builds/b1/build.conf").write_text("DEVICE=dev\n", encoding="utf-8")
+        (td / "devices/dev").mkdir(parents=True)
+        (td / "devices/dev/device.conf").write_text("DEVICE=dev\n", encoding="utf-8")
+        (td / "index.json").write_text("{}", encoding="utf-8")
+        inputs_files = (
+            [td / "index.json"]
+            + sorted((td / "scripts/pages").glob("*"))
+            + sorted((td / "scripts/lib").glob("*"))
+            + [td / ".github/workflows/pages.yml"]
+            + sorted((td / "builds").glob("*/build.conf"))
+            + sorted((td / "devices").glob("*/device.conf"))
+        )
+        inputs_hash = hashlib.sha256(
+            b"".join(path.read_bytes() for path in inputs_files)).hexdigest()
+        fakebin = td / "fakebin"
+        fakebin.mkdir()
+        gh = fakebin / "gh"
+        gh.write_text("#!/usr/bin/env bash\nprintf '%s\\n' \"${FAKE_HAS_PAGES:-true}\"\n",
+                      encoding="utf-8")
+        curl = fakebin / "curl"
+        curl.write_text(
+            "#!/usr/bin/env bash\n"
+            "if [[ \"${FAKE_CURL_FAIL:-}\" == 1 ]]; then exit 22; fi\n"
+            "printf '%s' \"${FAKE_CURL_OUTPUT:-}\"\n", encoding="utf-8")
+        gh.chmod(0o755)
+        curl.chmod(0o755)
+        decide_run = at(find_step(pg, "site", step_id="decide"), "run")
+        for label, event_name, has_pages, curl_output, curl_fail, want_assemble, want_deploy in [
+            ("pull_request", "pull_request", "true", inputs_hash, "", "true", "false"),
+            ("push", "push", "true", inputs_hash, "", "true", "true"),
+            ("workflow_dispatch", "workflow_dispatch", "true", inputs_hash, "", "true", "true"),
+            ("schedule unchanged", "schedule", "true", inputs_hash, "", "false", "false"),
+            ("workflow_run unchanged", "workflow_run", "true", inputs_hash, "", "false", "false"),
+            ("schedule changed", "schedule", "true", "other", "", "true", "true"),
+            ("workflow_run curl fails", "workflow_run", "true", "", "1", "true", "true"),
+            ("schedule pages off", "schedule", "false", inputs_hash, "", "true", "false"),
+        ]:
+            outfile = td / f"pages-out-{label.replace(' ', '-')}"
+            outfile.write_text("", encoding="utf-8")
+            env_extra = {
+                "GITHUB_EVENT_NAME": event_name,
+                "GITHUB_REPOSITORY": "o/r",
+                "SITE_URL": "https://s/x",
+                "GITHUB_RUN_ID": "1",
+                "GITHUB_OUTPUT": str(outfile),
+                "FAKE_HAS_PAGES": has_pages,
+                "FAKE_CURL_OUTPUT": curl_output,
+                "FAKE_CURL_FAIL": curl_fail,
+                "PATH": f"{fakebin}:{os.environ['PATH']}",
+            }
+            result = run_step_script(decide_run, td, env_extra)
+            if result.returncode != 0:
+                bad.append(f"pages Decide shell {label}: exit {result.returncode}: {result.stderr.strip()}")
+                continue
+            outputs = parse_github_output(outfile)
+            check(f"pages Decide shell {label}: assemble", outputs.get("assemble"), want_assemble)
+            check(f"pages Decide shell {label}: deploy", outputs.get("deploy"), want_deploy)
+            check(f"pages Decide shell {label}: inputs", outputs.get("inputs"), inputs_hash)
+
+    if bad:
+        print("\n".join(bad))
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(run_tests())
+    except Exception as exc:
+        print(f"error: {type(exc).__name__}: {exc}")
+        sys.exit(1)
+PY
+)"; then
+  ok "workflows: expressions decide the conditions"
+else
+  ng "workflows: expressions decide the conditions" "$out"
 fi
 
 # --- the real builds compose ------------------------------------------
