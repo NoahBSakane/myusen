@@ -181,7 +181,7 @@ README.md / LICENSE / SECURITY.md
   - sealed: Releases(3 世代)。
   - main: pre-release(3 世代。7 日ラグの昇格候補として 14 日未満のものは 3 世代を超えて残す)。
   - lab: `umusen` の Releases(試験中と分かる名前で、2〜3 世代)。
-  - 添付: sysupgrade イメージ、sha256sums、manifest、pins-used.json、鮮度指標(§1)、attestation。
+  - 添付: sysupgrade イメージ、sha256sums、manifest、pins-used.json、build-inputs.json、鮮度指標(§1)、attestation。
   - kmod フィード: GitHub Pages を正とし、Releases にも同じものを tar.zst 1 つにまとめて付ける。
   - gh-pages に機種・チャンネルごとの一覧ページ(今の sealed・main・lab と、その版や SHA)を置き、自動で更新する。
 

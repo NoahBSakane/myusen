@@ -3,8 +3,9 @@
 # to tell whether a build has changed since its last main release: it covers
 # the resolved pins (tree and feeds), the build's own config, the device and
 # feature files the build uses (with their executable bit), and the scripts
-# and the workflow that shape the image. Documentation, the comments of the
-# workflow and the files of other builds are left out.
+# and the workflow that shape the image. Documentation, the comment lines of
+# the workflow (a line whose first non-blank character is #) and the files of
+# other builds are left out.
 #
 # Usage: fingerprint.sh BUILD [CHANNEL] [PINS_JSON]
 #   CHANNEL defaults to main. PINS_JSON is a resolved pins file (pins.sh);
@@ -44,7 +45,7 @@ list_tree "$ROOT/devices/$DEVICE"
 while IFS= read -r feature; do
   list_tree "$ROOT/features/$feature"
 done < <(build::features "$BUILD")
-for f in "$ROOT"/scripts/build/*.sh "$ROOT/scripts/lib/common.sh" \
+for f in "$ROOT"/scripts/build/*.sh "$ROOT"/scripts/lib/* \
   "$ROOT/scripts/check/config.sh" "$ROOT/scripts/check/image.sh" \
   "$ROOT/.github/workflows/build.yml"; do
   rel="${f#"$ROOT"/}"

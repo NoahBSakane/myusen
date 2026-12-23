@@ -326,6 +326,9 @@ for f in scripts/build/compose.sh scripts/build/collect.sh scripts/lib/common.sh
   if [[ "$(fp)" != "$was" ]]; then ok "fingerprint: $f counts"; else ng "fingerprint: $f counts"; fi
   cat "$r/saved" >"$r/$f"
 done
+cp "$r/scripts/lib/common.sh" "$r/scripts/lib/extra.sh"
+if [[ "$(fp)" != "$was" ]]; then ok "fingerprint: another file under scripts/lib counts"; else ng "fingerprint: another file under scripts/lib counts"; fi
+rm "$r/scripts/lib/extra.sh"
 d6="$(fp)"
 sed -i "s/$SHA_A/$SHA_B/" "$r/builds/b1/pins-main.json"
 d7="$("$r/scripts/build/fingerprint.sh" b1 main)"
@@ -619,6 +622,38 @@ elif grep -q 'not promoted: b1$' "$r/err"; then ok "promote: one failed build fa
 else ng "promote: one failed build fails the run" "$(cat "$r/err")"; fi
 if [[ "$(cat "$r/fx/created.tag" 2>/dev/null)" == "${sealed_tag/#b1/b2}" ]]; then ok "promote: the builds after a failed one are still promoted"
 else ng "promote: the builds after a failed one are still promoted" "$(cat "$r/err")"; fi
+# A build whose candidate decision fails does not hold back the others.
+mv "$r/scripts/release/candidate.sh" "$r/scripts/release/candidate.real"
+cat >"$r/scripts/release/candidate.sh" <<SH
+#!/usr/bin/env bash
+[[ "\$2" == b1 ]] && { echo "candidate failed" >&2; exit 1; }
+exec "$r/scripts/release/candidate.real" "\$@"
+SH
+chmod +x "$r/scripts/release/candidate.sh"
+rm -f "$r/fx/created.tag" "$r/fx/created.args"
+if GITHUB_REPOSITORY=o/r NOW_EPOCH=$NOW PATH="$r/fakebin:$PATH" "$r/scripts/release/promote.sh" 2>"$r/err"; then ng "promote: a candidate failure fails the run at the end"
+elif grep -q 'not promoted: b1$' "$r/err"; then ok "promote: a candidate failure fails the run at the end"
+else ng "promote: a candidate failure fails the run at the end" "$(cat "$r/err")"; fi
+if [[ "$(cat "$r/fx/created.tag" 2>/dev/null)" == "${sealed_tag/#b1/b2}" ]]; then ok "promote: a candidate failure does not hold back the other builds"
+else ng "promote: a candidate failure does not hold back the other builds" "$(cat "$r/err")"; fi
+mv "$r/scripts/release/candidate.real" "$r/scripts/release/candidate.sh"
+# A build whose prune fails does not hold back the others.
+printf 'image\n' >"$r/fx/assets-$main_tag/image.bin"
+(cd "$r/fx/assets-$main_tag" && sha256sum image.bin image-report.json freshness.json >sha256sums)
+mv "$r/scripts/build/prune.sh" "$r/scripts/build/prune.real"
+cat >"$r/scripts/build/prune.sh" <<SH
+#!/usr/bin/env bash
+[[ "\$1" == b1-sealed-* ]] && { echo "prune failed" >&2; exit 1; }
+exec "$r/scripts/build/prune.real" "\$@"
+SH
+chmod +x "$r/scripts/build/prune.sh"
+rm -f "$r/fx/created.tag" "$r/fx/created.args"
+if GITHUB_REPOSITORY=o/r NOW_EPOCH=$NOW PATH="$r/fakebin:$PATH" "$r/scripts/release/promote.sh" 2>"$r/err"; then ng "promote: a prune failure fails the run at the end"
+elif grep -q 'not promoted: b1$' "$r/err"; then ok "promote: a prune failure fails the run at the end"
+else ng "promote: a prune failure fails the run at the end" "$(cat "$r/err")"; fi
+if [[ "$(cat "$r/fx/created.tag" 2>/dev/null)" == "${sealed_tag/#b1/b2}" ]]; then ok "promote: a prune failure does not hold back the other builds"
+else ng "promote: a prune failure does not hold back the other builds" "$(cat "$r/err")"; fi
+mv "$r/scripts/build/prune.real" "$r/scripts/build/prune.sh"
 rm -rf "$r"
 
 # --- affected (pull request builds) ---------------------------------------
@@ -680,14 +715,17 @@ esac
 GH
 chmod +x "$r/fakebin/gh"
 merge_pr() { # JQ_CHANGE: run merge.sh on the pull request with this change
-  jq -n --arg h "$SHA_A" '{state: "open", draft: false, merged: false, head: {sha: $h, ref: "topic/x"}, base: {ref: "main"}}' | jq "$1" >"$r/pr.json"
+  jq -n --arg h "$SHA_A" '{state: "open", draft: false, merged: false,
+    head: {sha: $h, ref: "topic/x", repo: {full_name: "o/r"}},
+    base: {ref: "main", repo: {full_name: "o/r"}}}' | jq "$1" >"$r/pr.json"
   : >"$r/calls"
   MERGE_WAIT=0 PATH="$r/fakebin:$PATH" "$r/scripts/pr/merge.sh" o/r 7 "$SHA_A" 2>"$r/err"
 }
 if [[ "$(merge_pr .)" == merged=true ]] && grep -qx "api -X PATCH repos/o/r/git/refs/heads/main -f sha=$SHA_A -F force=false" "$r/calls" \
    && [[ "$(tail -n1 "$r/calls")" == "api -X DELETE repos/o/r/git/refs/heads/topic/x" ]]; then ok "merge: moves main to the tested commit, then deletes the branch"
 else ng "merge: moves main to the tested commit, then deletes the branch" "$(cat "$r/calls" "$r/err")"; fi
-for change in '.head.sha = "new"' '.draft = true' '.state = "closed"'; do
+for change in '.head.sha = "new"' '.draft = true' '.state = "closed"' \
+  '.base.ref = "dev"' '.base.repo.full_name = "other/r"' '.head.repo.full_name = "other/r"'; do
   if [[ "$(merge_pr "$change")" == merged=false ]] && ! grep -q -- '-X' "$r/calls"; then ok "merge: nothing happens with $change"
   else ng "merge: nothing happens with $change" "$(cat "$r/calls" "$r/err")"; fi
 done
@@ -1127,6 +1165,79 @@ PY
   ok "workflows: check out before running scripts"
 else
   ng "workflows: check out before running scripts" "$out"
+fi
+
+# --- workflow settings ------------------------------------------------
+if out="$(python3 - "$SRC" <<'PY'
+import pathlib
+import re
+import sys
+import yaml
+
+root = pathlib.Path(sys.argv[1])
+wf = root / ".github" / "workflows"
+bad = []
+
+def load(name):
+    return yaml.safe_load((wf / name).read_text(encoding="utf-8")) or {}
+
+def step_run(data, job, name):
+    for step in (data.get("jobs") or {}).get(job, {}).get("steps") or []:
+        if isinstance(step, dict) and step.get("name") == name:
+            return step.get("run") or ""
+    bad.append(f"{job}: no step {name}")
+    return ""
+
+# pr-build.yml: the concurrency group names the event, the decide job only
+# takes same-repository non-draft pull requests, and the Checks wait looks
+# at the tested commit only and skips runs waiting for approval.
+pb = load("pr-build.yml")
+if "github.event_name" not in str((pb.get("concurrency") or {}).get("group", "")):
+    bad.append("pr-build.yml: concurrency group does not name the event")
+decide_if = str(((pb.get("jobs") or {}).get("decide") or {}).get("if", ""))
+for needle in ["github.event_name == 'workflow_dispatch'",
+               "github.event.pull_request.draft == false",
+               "github.event.pull_request.head.repo.full_name == github.repository"]:
+    if needle not in decide_if:
+        bad.append(f"pr-build.yml: decide if lacks {needle}")
+wait = step_run(pb, "merge", "Wait for Checks on the tested commit")
+for needle in ["head_sha=$HEAD_SHA", ".head_sha == $sha", '.conclusion != "action_required"']:
+    if needle not in wait:
+        bad.append(f"pr-build.yml: Checks wait lacks {needle}")
+
+# build.yml: only a dispatched PR build (publish=false, builder_ref set to a
+# branch other than main) gets a concurrency group of its own.
+b = load("build.yml")
+group = str((b.get("concurrency") or {}).get("group", ""))
+for needle in ["github.event_name == 'workflow_dispatch'", "!inputs.publish",
+               "inputs.builder_ref != ''", "inputs.builder_ref != 'main'",
+               "format('-pr-{0}', inputs.builder_ref)", "|| ''"]:
+    if needle not in group:
+        bad.append(f"build.yml: concurrency group lacks {needle}")
+
+# pages.yml: the Decide hash covers the inputs of the push paths.
+pg = load("pages.yml")
+on = pg.get(True, pg.get("on")) or {}
+push_paths = [str(p) for p in ((on.get("push") or {}).get("paths") or [])]
+decide = step_run(pg, "site", "Decide")
+m = re.search(r'inputs="\$\(cat ([^|]+)\| sha256sum', decide)
+if not m:
+    bad.append("pages.yml: Decide has no inputs hash")
+else:
+    tokens = set(m.group(1).split())
+    mapped = {p.replace("/**", "/*") for p in push_paths}
+    if "index.json" not in tokens:
+        bad.append("pages.yml: inputs does not hash index.json")
+    if tokens - {"index.json"} != mapped:
+        bad.append(f"pages.yml: inputs {sorted(tokens - {'index.json'})} do not match push paths {sorted(mapped)}")
+if bad:
+    print("\n".join(bad))
+    sys.exit(1)
+PY
+)"; then
+  ok "workflows: concurrency groups, Checks wait and Pages inputs"
+else
+  ng "workflows: concurrency groups, Checks wait and Pages inputs" "$out"
 fi
 
 # --- the real builds compose ------------------------------------------

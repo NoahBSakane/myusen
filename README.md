@@ -34,7 +34,7 @@ scripts/              ビルド・確認・台帳のスクリプト
 
 GitHub Actions の `Build` を手動で起動する(入力 `build` を空にすると全部)。毎日 03:00 JST の定期実行では、入力の指紋(`build-inputs.json`)が最新の main リリースと変わったビルドだけを組む。指紋は解決済みの pins、使う feature・device のファイルと実行権限、イメージの中身に効くスクリプトとワークフローから作る(`scripts/build/fingerprint.sh`)。成果物は pre-release に付く: sysupgrade イメージ、initramfs イメージ、manifest、sha256sums、pins-used.json、image-report.json、freshness.json、build-inputs.json、kmod フィード(`kmod-feed.tar.zst`)、バイナリのライセンス文。
 
-同じリポジトリの下書きでない pull request がビルド入力(`features/`・`devices/`・`builds/`・ビルド用スクリプト)を変えると、`PR Build` が影響するビルドをリリースせずに組み、同じコミットで `Checks` も通ったら承認なしで main に入れ、影響するビルドを main 向けに起動する(`scripts/build/affected.sh`、`scripts/pr/merge.sh`)。マージコミットは作らず、組んだコミットまで main を早送りするので、PR は main の先端に載せておく。遅れている PR は組まずに失敗する。ワークフローを変える PR は組むだけで、入れるのは手で行う。どのビルドにも影響しない PR(文書や lab の pins だけなど)は自動マージしない。
+同じリポジトリの下書きでない pull request がビルド入力(`features/`・`devices/`・`builds/`・ビルド用スクリプト)を変えると、`PR Build` が影響するビルドをリリースせずに組み、同じコミットで `Checks` も通ったら承認なしで main に入れ、影響するビルドを main 向けに起動する(`scripts/build/affected.sh`、`scripts/pr/merge.sh`)。マージコミットは作らず、組んだコミットまで main を早送りするので、PR は main の先端に載せておく。自動マージの対象になる PR が main より遅れていれば、組まずに失敗する。ワークフローを変える PR は組むだけで、入れるのは手で行う。どのビルドにも影響しない PR(文書や lab の pins だけなど)は自動マージしない。
 
 `GITHUB_TOKEN` で作った PR でも `pull_request` の実行は作られるが、承認待ち(`conclusion` が `action_required`)で止まり、動かない(`PR Build` 自身の `pull_request` の実行も残る)。そのため `PR Build` は PR 番号を入力にした `workflow_dispatch` でも起動できる。この経路では API で PR を引き(`scripts/pr/resolve.sh`)、開いていて下書きでなく、同じリポジトリの枝で main 向けであることを確かめ、その head のコミットを組む。`Checks` は PR の枝で起動し、組んだコミットと同じコミットでの成功を待つ(枝が先へ進んでいたら合わずに失敗する。承認待ちの実行は除く)。閉じた PR・下書き・fork・main 向けでない PR・別リポジトリの base は起動を拒否し、ワークフローを変える PR は自動マージしない。
 

@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Gather the release assets of one build into DEST (DESIGN §9):
 #   the sysupgrade image, the initramfs image(s), the manifest, the build's
-#   buildinfo files, pins-used.json, image-report.json, freshness.json, the
-#   kmod feed as one tar.zst, the license texts of the Qualcomm binaries, and
-#   sha256sums over all of it. Also writes DEST/../release-notes.md.
+#   buildinfo files, pins-used.json, build-inputs.json, image-report.json,
+#   freshness.json, the kmod feed as one tar.zst, the license texts of the
+#   Qualcomm binaries, and sha256sums over all of it. Also writes
+#   DEST/../release-notes.md.
 #
 # Usage: collect.sh BUILD OPENWRT_DIR DEST
 # SPDX-License-Identifier: MIT

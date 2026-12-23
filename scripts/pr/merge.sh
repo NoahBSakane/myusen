@@ -20,8 +20,11 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/../lib/common.sh"
 repo="$1" pr="$2" head="$3"
 
 info="$(gh api "repos/$repo/pulls/$pr")"
-if ! jq -e --arg head "$head" '.state == "open" and (.draft | not) and .head.sha == $head' <<<"$info" >/dev/null; then
-  log::warn "#$pr is no longer open and ready at $head; not merged"
+if ! jq -e --arg head "$head" --arg repo "$repo" '
+    .state == "open" and (.draft | not) and .head.sha == $head
+    and .base.ref == "main"
+    and .base.repo.full_name == $repo and .head.repo.full_name == $repo' <<<"$info" >/dev/null; then
+  log::warn "#$pr is no longer open, ready for main in $repo at $head; not merged"
   echo "merged=false"
   exit 0
 fi

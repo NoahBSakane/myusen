@@ -58,7 +58,11 @@ promote_one() {
 promoted=0
 failed=()
 for b in "${builds[@]}"; do
-  decision="$("$ROOT/scripts/release/candidate.sh" "$repo" "$b")"
+  if ! decision="$("$ROOT/scripts/release/candidate.sh" "$repo" "$b")"; then
+    summary "- $b: 昇格の判定ができなかった"
+    failed+=("$b")
+    continue
+  fi
   status="$(jq -r .status <<<"$decision")"
   case "$status" in
     none)
@@ -83,7 +87,11 @@ for b in "${builds[@]}"; do
       log::die "$b: unknown candidate status: $status" ;;
   esac
   if [[ "$status" == promote || "$status" == "done" ]]; then
-    GITHUB_REPOSITORY="$repo" "$ROOT/scripts/build/prune.sh" "$b-sealed-" 3
+    if ! GITHUB_REPOSITORY="$repo" "$ROOT/scripts/build/prune.sh" "$b-sealed-" 3; then
+      summary "- $b: 古い sealed リリースを片付けられなかった"
+      failed+=("$b")
+      continue
+    fi
   fi
 done
 log::info "promoted $promoted build(s)"
