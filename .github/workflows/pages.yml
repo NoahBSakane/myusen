@@ -15,7 +15,7 @@ on:
     branches: [main]
     paths: [scripts/pages/**, scripts/lib/**, .github/workflows/pages.yml, builds/*/build.conf, devices/*/device.conf]
   pull_request:
-    paths: [scripts/pages/**, .github/workflows/pages.yml]
+    paths: [scripts/pages/**, scripts/lib/**, .github/workflows/pages.yml, builds/*/build.conf, devices/*/device.conf]
   schedule:
     - cron: '50 20 * * *'
   workflow_dispatch:

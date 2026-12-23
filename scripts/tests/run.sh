@@ -1211,6 +1211,11 @@ else:
         bad.append("pages.yml: inputs does not hash index.json")
     if tokens - {"index.json"} != mapped:
         bad.append(f"pages.yml: inputs {sorted(tokens - {'index.json'})} do not match push paths {sorted(mapped)}")
+# pages.yml: a pull request assembles the site for every input that changes
+# it, so the pull_request paths are the push paths.
+pr_paths = [str(p) for p in ((on.get("pull_request") or {}).get("paths") or [])]
+if sorted(pr_paths) != sorted(push_paths):
+    bad.append(f"pages.yml: pull_request paths {sorted(pr_paths)} do not match push paths {sorted(push_paths)}")
 if bad:
     print("\n".join(bad))
     sys.exit(1)
