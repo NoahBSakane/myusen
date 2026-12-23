@@ -1483,11 +1483,14 @@ def to_string(value):
         return repr(value)
     if isinstance(value, int):
         return str(value)
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    # Arrays and objects are not converted to a string.
+    return None
 
 
 def fn_format(args):
     fmt = to_string(args[0]) if args else ""
+    if fmt is None:
+        raise ExprError("format template is not a string")
     values = args[1:]
     out = []
     i = 0
@@ -1506,7 +1509,13 @@ def fn_format(args):
             if not spec.isdigit():
                 raise ExprError(f"bad format placeholder {{{spec}}}")
             idx = int(spec)
-            out.append(to_string(values[idx]) if idx < len(values) else "")
+            if idx < len(values):
+                piece = to_string(values[idx])
+                if piece is None:
+                    raise ExprError("format value is not a string")
+            else:
+                piece = ""
+            out.append(piece)
             i = j + 1
         else:
             out.append(fmt[i])
@@ -1514,9 +1523,48 @@ def fn_format(args):
     return "".join(out)
 
 
+STATUS_FUNCTIONS = ("always", "success", "failure", "cancelled")
+
+
+def has_status_function(node):
+    kind = node[0]
+    if kind == "call":
+        if node[1].lower() in STATUS_FUNCTIONS:
+            return True
+        return any(has_status_function(arg) for arg in node[2])
+    if kind == "member":
+        return has_status_function(node[1]) or has_status_function(node[2])
+    if kind == "not":
+        return has_status_function(node[1])
+    if kind == "binary":
+        return has_status_function(node[2]) or has_status_function(node[3])
+    return False
+
+
+def current_status(ctx):
+    if "__status__" in ctx:
+        return ctx["__status__"]
+    needs = ctx.get("needs")
+    if not isinstance(needs, dict) or not needs:
+        return "success"
+    results = []
+    for entry in needs.values():
+        if isinstance(entry, dict) and entry.get("result") is not None:
+            results.append(entry["result"])
+        else:
+            results.append("success")
+    if any(result == "cancelled" for result in results):
+        return "cancelled"
+    if any(result == "failure" for result in results):
+        return "failure"
+    if all(result == "success" for result in results):
+        return "success"
+    return "skipped"
+
+
 def call_function(name, args, ctx):
     key = name.lower()
-    status = ctx.get("__status__", "success")
+    status = current_status(ctx)
     if key == "always":
         return True
     if key == "success":
@@ -1540,21 +1588,44 @@ def call_function(name, args, ctx):
         item = args[1] if len(args) > 1 else None
         if isinstance(search, list):
             return any(values_equal(x, item) for x in search)
-        return to_string(item).casefold() in to_string(search).casefold()
+        search_string = to_string(search)
+        item_string = to_string(item)
+        if search_string is None or item_string is None:
+            return False
+        return item_string.casefold() in search_string.casefold()
     if key == "startswith":
         search = args[0] if len(args) > 0 else None
         value = args[1] if len(args) > 1 else None
-        return to_string(search).casefold().startswith(to_string(value).casefold())
+        search_string = to_string(search)
+        value_string = to_string(value)
+        if search_string is None or value_string is None:
+            return False
+        return search_string.casefold().startswith(value_string.casefold())
     if key == "endswith":
         search = args[0] if len(args) > 0 else None
         value = args[1] if len(args) > 1 else None
-        return to_string(search).casefold().endswith(to_string(value).casefold())
+        search_string = to_string(search)
+        value_string = to_string(value)
+        if search_string is None or value_string is None:
+            return False
+        return search_string.casefold().endswith(value_string.casefold())
     if key == "join":
         array = args[0] if len(args) > 0 else []
         sep = to_string(args[1]) if len(args) > 1 else ","
+        if sep is None:
+            raise ExprError("join separator is not a string")
         if not isinstance(array, list):
-            return to_string(array)
-        return sep.join(to_string(x) for x in array)
+            value = to_string(array)
+            if value is None:
+                raise ExprError("join value is not an array or a string")
+            return value
+        parts = []
+        for item in array:
+            value = to_string(item)
+            if value is None:
+                raise ExprError("join element is not a string")
+            parts.append(value)
+        return sep.join(parts)
     raise ExprError(f"unknown function {name}")
 
 
@@ -1610,12 +1681,18 @@ def evaluate(text, ctx):
 
 def interpolate(template, ctx):
     if not isinstance(template, str):
-        return to_string(template)
+        value = to_string(template)
+        if value is None:
+            raise ExprError("template value is not a string")
+        return value
     out = []
     pos = 0
     for m in re.finditer(r"\$\{\{(.*?)\}\}", template, re.S):
         out.append(template[pos:m.start()])
-        out.append(to_string(evaluate(m.group(1).strip(), ctx)))
+        value = to_string(evaluate(m.group(1).strip(), ctx))
+        if value is None:
+            raise ExprError("interpolated value is not a string")
+        out.append(value)
         pos = m.end()
     out.append(template[pos:])
     return "".join(out)
@@ -1631,7 +1708,10 @@ def expression_text(template):
 
 
 def eval_if(template, ctx):
-    return is_truthy(evaluate(expression_text(template), ctx))
+    node = Parser(expression_text(template)).parse()
+    if not has_status_function(node) and current_status(ctx) != "success":
+        return False
+    return is_truthy(eval_node(node, ctx))
 
 
 def eval_env(template, ctx):
@@ -1704,6 +1784,17 @@ def with_status(ctx, status):
     return out
 
 
+def with_need_results(ctx, **results):
+    out = dict(ctx)
+    needs = {}
+    for name, entry in (ctx.get("needs") or {}).items():
+        needs[name] = dict(entry) if isinstance(entry, dict) else {}
+    for name, result in results.items():
+        needs.setdefault(name, {})["result"] = result
+    out["needs"] = needs
+    return out
+
+
 def run_step_script(script, cwd, env_extra):
     env = os.environ.copy()
     env.update(env_extra)
@@ -1743,6 +1834,70 @@ def run_tests():
     check("non-number string is not equal to zero", evaluate("'x' == 0", {}), False)
     check("toJSON and fromJSON round trip", evaluate("fromJSON(toJSON(fromJSON('[1, \"a\"]')))", {}), [1, "a"])
     check("format replaces placeholders", evaluate("format('-pr-{0}-{1}', 'a', 2)", {}), "-pr-a-2")
+    check("contains on an object does not stringify it",
+          evaluate("contains(fromJSON('{}'), '{}')", {}), False)
+    check("startsWith on an array does not stringify it",
+          evaluate("startsWith(fromJSON('[1]'), '[')", {}), False)
+    check("endsWith on an array does not stringify it",
+          evaluate("endsWith(fromJSON('[1]'), ']')", {}), False)
+    check("contains matches an array element",
+          evaluate("contains(fromJSON('[\"a\",\"b\"]'), 'B')", {}), True)
+    check("contains compares array elements by value",
+          evaluate("contains(fromJSON('[1,2]'), 2)", {}), True)
+    check("contains does not match part of an array element",
+          evaluate("contains(fromJSON('[10]'), 1)", {}), False)
+    check("contains on a string ignores case",
+          evaluate("contains('Hello', 'ELL')", {}), True)
+    check("contains on an object is false even for its JSON text",
+          evaluate("contains(fromJSON('{\"a\":1}'), 'a')", {}), False)
+    check("startsWith on a string ignores case",
+          evaluate("startsWith('Hello', 'he')", {}), True)
+    check("startsWith casts primitive values",
+          evaluate("startsWith(123, 1)", {}), True)
+    check("startsWith on an object is false",
+          evaluate("startsWith(fromJSON('{}'), '{')", {}), False)
+    check("endsWith on a string ignores case",
+          evaluate("endsWith('Hello', 'LO')", {}), True)
+    check("endsWith on an object is false",
+          evaluate("endsWith(fromJSON('{}'), '}')", {}), False)
+    check("join joins array elements",
+          evaluate("join(fromJSON('[\"a\",\"b\"]'), '-')", {}), "a-b")
+
+    def need_ctx(result):
+        return with_need_results(
+            {"needs": {"dep": {"outputs": {"x": "1"}}}}, dep=result)
+
+    for label, result, want in [
+        ("all succeeded", "success", True),
+        ("failed", "failure", False),
+        ("cancelled", "cancelled", False),
+        ("skipped", "skipped", False),
+    ]:
+        check(f"implicit success with needs: {label}",
+              eval_if("needs.dep.outputs.x == '1'", need_ctx(result)), want)
+    for label, expression, result, want in [
+        ("success() on success", "success()", "success", True),
+        ("success() on failure", "success()", "failure", False),
+        ("success() on cancelled", "success()", "cancelled", False),
+        ("success() on skipped", "success()", "skipped", False),
+        ("failure() on failure", "failure()", "failure", True),
+        ("failure() on success", "failure()", "success", False),
+        ("failure() on cancelled", "failure()", "cancelled", False),
+        ("failure() on skipped", "failure()", "skipped", False),
+        ("cancelled() on cancelled", "cancelled()", "cancelled", True),
+        ("cancelled() on failure", "cancelled()", "failure", False),
+        ("always() on failure", "always()", "failure", True),
+        ("always() on cancelled", "always()", "cancelled", True),
+    ]:
+        check(f"status function: {label}", evaluate(expression, need_ctx(result)), want)
+    check("failure() removes the implicit success rule",
+          eval_if("failure() && needs.dep.outputs.x == '1'", need_ctx("failure")), True)
+    check("always() removes the implicit success rule",
+          eval_if("always() && needs.dep.outputs.x == '1'", need_ctx("cancelled")), True)
+    check("step with always() runs after a failed step",
+          eval_if("always()", with_status({}, "failure")), True)
+    check("step without a status function stops after a failed step",
+          eval_if("env.PUBLISH == 'true'", with_status({"env": {"PUBLISH": "true"}}, "failure")), False)
 
     # --- build.yml ---
     b = workflow(root, "build.yml")
@@ -1801,6 +1956,10 @@ def run_tests():
           eval_if(build_if, {"needs": {"plan": {"outputs": {"any": "true"}}}}), True)
     check("build job is skipped when any is false",
           eval_if(build_if, {"needs": {"plan": {"outputs": {"any": "false"}}}}), False)
+    for result in ("failure", "cancelled", "skipped"):
+        check(f"build job does not run when plan is {result}",
+              eval_if(build_if, with_need_results(
+                  {"needs": {"plan": {"outputs": {"any": "true"}}}}, plan=result)), False)
 
     matrix_t = at(b, "jobs", "build", "strategy", "matrix", "build")
     check("build matrix parses the JSON list",
@@ -1857,6 +2016,8 @@ def run_tests():
         step_if = at(find_step(b, "build", name=step_name), "if")
         check(f"build {step_name} if: publish", eval_if(step_if, {"env": {"PUBLISH": "true"}}), True)
         check(f"build {step_name} if: no publish", eval_if(step_if, {"env": {"PUBLISH": "false"}}), False)
+        check(f"build {step_name} if: stops after a failed step",
+              eval_if(step_if, with_status({"env": {"PUBLISH": "true"}}, "failure")), False)
 
     # --- pr-build.yml ---
     pb = workflow(root, "pr-build.yml")
@@ -1907,6 +2068,10 @@ def run_tests():
           eval_if(start_checks_if, {"needs": {"decide": {"outputs": {"any": "true"}}}}), True)
     check("pr-build start-checks if: any false",
           eval_if(start_checks_if, {"needs": {"decide": {"outputs": {"any": "false"}}}}), False)
+    for result in ("failure", "cancelled", "skipped"):
+        check(f"pr-build start-checks if: decide {result}",
+              eval_if(start_checks_if, with_need_results(
+                  {"needs": {"decide": {"outputs": {"any": "true"}}}}, decide=result)), False)
 
     dispatch_checks_if = at(find_step(pb, "start-checks", name="Dispatch Checks"), "if")
     for label, event_name, by_hand, want in [
@@ -1925,6 +2090,10 @@ def run_tests():
           eval_if(pb_build_if, {"needs": {"decide": {"outputs": {"any": "true"}}}}), True)
     check("pr-build build if: any false",
           eval_if(pb_build_if, {"needs": {"decide": {"outputs": {"any": "false"}}}}), False)
+    for result in ("failure", "cancelled", "skipped"):
+        check(f"pr-build build if: decide {result}",
+              eval_if(pb_build_if, with_need_results(
+                  {"needs": {"decide": {"outputs": {"any": "true"}}}}, decide=result)), False)
 
     pb_matrix_t = at(pb, "jobs", "build", "strategy", "matrix", "build")
     check("pr-build matrix parses the JSON list",
@@ -1943,6 +2112,15 @@ def run_tests():
               eval_if(merge_if, {"needs": {"decide": {"outputs": {"any": any_value,
                                                                    "by_hand": by_hand}}}}),
               want)
+    for dep in ("decide", "build", "start-checks"):
+        for result in ("failure", "cancelled", "skipped"):
+            ctx = {"needs": {
+                "decide": {"result": "success", "outputs": {"any": "true", "by_hand": "false"}},
+                "build": {"result": "success"},
+                "start-checks": {"result": "success"},
+            }}
+            ctx["needs"][dep]["result"] = result
+            check(f"pr-build merge if: {dep} {result}", eval_if(merge_if, ctx), False)
 
     check("pr-build start-checks needs decide",
           needs_set(at(pb, "jobs", "start-checks", "needs")), {"decide"})
@@ -1956,6 +2134,9 @@ def run_tests():
           eval_if(start_builds_if, {"steps": {"merge": {"outputs": {"merged": "true"}}}}), True)
     check("pr-build Start affected builds if: not merged",
           eval_if(start_builds_if, {"steps": {"merge": {"outputs": {"merged": "false"}}}}), False)
+    check("pr-build Start affected builds if: stops after a failed step",
+          eval_if(start_builds_if, with_status(
+              {"steps": {"merge": {"outputs": {"merged": "true"}}}}, "failure")), False)
 
     # --- pages.yml ---
     pg = workflow(root, "pages.yml")
@@ -1983,6 +2164,16 @@ def run_tests():
         check(f"pages assemble if: {label}", eval_if(assemble_if, ctx), assemble == "true")
         check(f"pages upload if: {label}", eval_if(upload_if, ctx), deploy == "true")
         check(f"pages deploy if: {label}", eval_if(deploy_if, ctx), deploy == "true")
+    for result in ("failure", "cancelled", "skipped"):
+        check(f"pages deploy if: site {result}",
+              eval_if(deploy_if, {"needs": {"site": {"result": result,
+                                                      "outputs": {"deploy": "true"}}}}), False)
+    check("pages assemble if: stops after a failed step",
+          eval_if(assemble_if, with_status(
+              {"steps": {"decide": {"outputs": {"assemble": "true"}}}}, "failure")), False)
+    check("pages upload if: stops after a failed step",
+          eval_if(upload_if, with_status(
+              {"steps": {"decide": {"outputs": {"deploy": "true"}}}}, "failure")), False)
 
     # --- sealed.yml ---
     sealed = workflow(root, "sealed.yml")
