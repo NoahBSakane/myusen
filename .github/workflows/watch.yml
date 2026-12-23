@@ -1,8 +1,10 @@
 # Daily upstream watch (DESIGN §2, §3): classify upstream changes S/B/R/N,
 # report them in one Issue (S and advisories privately), close ledger entries
-# that have landed upstream with a PR that is merged straight away, and open a
-# PR that moves the main pins to the upstream tips (then start PR Build for it,
-# because a GITHUB_TOKEN push starts no pull_request workflow).
+# that have landed upstream with a PR that is merged straight away, and open
+# or update a PR that moves the main pins to the upstream tips (then start PR
+# Build for it by workflow_dispatch: a pull request made with GITHUB_TOKEN
+# gets its pull_request run created, but it waits for approval and does not
+# run; PR Build's own pull_request run waits too).
 name: Watch
 
 on:
@@ -101,7 +103,7 @@ jobs:
           # Fast-forward main to the branch, which marks the PR merged.
           git push -q origin "$branch:main" || echo "::warning::main moved; the PR stays open"
 
-      - name: Open the pull request for upstream pin updates
+      - name: Open or update the pull request for upstream pin updates
         id: pins
         run: scripts/watch/update-pins.sh >>"$GITHUB_OUTPUT"
 

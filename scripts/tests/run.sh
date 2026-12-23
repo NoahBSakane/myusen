@@ -682,6 +682,39 @@ elif [[ -z "$out" ]] && ! grep -q DELETE "$r/calls"; then ok "merge: fails when 
 else ng "merge: fails when main has moved on" "$out"; fi
 rm -rf "$r"
 
+# --- resolve (dispatched pull requests) -----------------------------------
+r="$(fixture)"
+mkdir -p "$r/fakebin"
+cat >"$r/fakebin/gh" <<GH
+#!/usr/bin/env bash
+[[ "\$1" == api ]] && shift
+path="\$1"
+case "\$path" in
+  "repos/o/r/pulls/7") cat "$r/pr.json" ;;
+  *) echo "fake gh: \$path" >&2; exit 1 ;;
+esac
+GH
+chmod +x "$r/fakebin/gh"
+resolve_pr() { # JQ_CHANGE
+  jq -n --arg h "$SHA_A" --arg b "$SHA_B" '
+    {state: "open", draft: false,
+     head: {sha: $h, ref: "topic/x", repo: {full_name: "o/r"}},
+     base: {sha: $b, ref: "main", repo: {full_name: "o/r"}}}' | jq "$1" >"$r/pr.json"
+  PATH="$r/fakebin:$PATH" "$r/scripts/pr/resolve.sh" o/r 7 2>"$r/err"
+}
+if out="$(resolve_pr .)" && [[ "$out" == "number=7"$'\n'"head=$SHA_A"$'\n'"head_ref=topic/x"$'\n'"base=$SHA_B" ]]; then
+  ok "resolve: an open same-repository pull request to main is accepted"
+else ng "resolve: an open same-repository pull request to main is accepted" "$out $(cat "$r/err")"; fi
+for change in '.state = "closed"' '.draft = true' '.head.repo.full_name = "other/r"' \
+  '.base.repo.full_name = "other/r"' '.base.ref = "dev"' '.head.sha = "main"'; do
+  if out="$(resolve_pr "$change")"; then ng "resolve: rejects $change" "$out"
+  else ok "resolve: rejects $change"; fi
+done
+if out="$(PATH="$r/fakebin:$PATH" "$r/scripts/pr/resolve.sh" o/r nope 2>"$r/err")"; then
+  ng "resolve: rejects a non-numeric pull request number" "$out"
+else ok "resolve: rejects a non-numeric pull request number"; fi
+rm -rf "$r"
+
 # --- pages ----------------------------------------------------------------
 # Two repositories behind a fake gh; the assets are file:// URLs. o/src has two
 # main releases of b1 (and one of a build that is gone), o/lab has one lab
@@ -745,17 +778,41 @@ if "$r/scripts/pages/site.sh" "$r/index.json" "$r/site2" https://s/x >/dev/null 
 else ok "pages: a feed with another hash stops"; fi
 rm -rf "$r"
 
-# --- update-pins (watch opens a PR for upstream pin updates) --------------
+# --- update-pins (watch opens or updates a PR for upstream pin updates) ---
 r="$(fixture)"
 SHA_C=3333333333333333333333333333333333333333
 SHA_D=4444444444444444444444444444444444444444
 SHA_E=5555555555555555555555555555555555555555
+SHA_F=6666666666666666666666666666666666666666
 mkdir -p "$r/fakebin" "$r/fx" "$r/builds/b2"
-printf '{"feeds":[{"name":"f1","repo":"https://github.com/o/f1.git","ref":"m","sha":"%s"}]}\n' "$SHA_A" >"$r/builds/_shared/feeds.json"
-printf '{"tree":{"name":"t1","repo":"https://github.com/o/t1.git","ref":"m","sha":"%s"},"shared":["_shared/feeds.json"],"feeds":[{"name":"f2","repo":"https://github.com/o/f2.git","ref":"m","sha":"%s"}]}\n' "$SHA_A" "$SHA_B" >"$r/builds/b1/pins-main.json"
+cat >"$r/builds/_shared/feeds.json" <<EOF
+{
+  "feeds": [
+    {"name": "f1", "repo": "https://github.com/o/f1.git", "ref": "m", "sha": "$SHA_A"}
+  ]
+}
+EOF
+cat >"$r/builds/b1/pins-main.json" <<EOF
+{
+  "tree": {"name": "t1", "repo": "https://github.com/o/t1.git", "ref": "m", "sha": "$SHA_A"},
+  "shared": ["_shared/feeds.json"],
+  "feeds": [
+    {"name": "f2", "repo": "https://github.com/o/f2.git", "ref": "m", "sha": "$SHA_B"}
+  ]
+}
+EOF
 printf 'DEVICE=dev\nFEATURES=a\n' >"$r/builds/b2/build.conf"
-printf '{"tree":{"name":"t1","repo":"https://github.com/o/t1.git","ref":"m","sha":"%s"},"shared":["_shared/feeds.json"],"feeds":[{"name":"f1","repo":"https://github.com/fork/f1.git","ref":"x","sha":"%s"},{"name":"f3","repo":"https://github.com/o/f3.git","ref":"m","sha":"%s"}]}\n' "$SHA_A" "$SHA_B" "$SHA_B" >"$r/builds/b2/pins-main.json"
-printf '[[ ]]\n' >"$r/fx/pulls-pages.json"
+cat >"$r/builds/b2/pins-main.json" <<EOF
+{
+  "tree": {"name": "t1", "repo": "https://github.com/o/t1.git", "ref": "m", "sha": "$SHA_A"},
+  "shared": ["_shared/feeds.json"],
+  "feeds": [
+    {"name": "f1", "repo": "https://github.com/fork/f1.git", "ref": "x", "sha": "$SHA_B"},
+    {"name": "f3", "repo": "https://github.com/o/f3.git", "ref": "m", "sha": "$SHA_B"}
+  ]
+}
+EOF
+printf '[[]]\n' >"$r/fx/pulls-pages.json"
 printf '42\n' >"$r/fx/new-pr-number"
 tip() { printf '%s\n' "$3" >"$r/fx/tip-$1-$2.sha"; }
 tip o_t1 m "$SHA_C"
@@ -766,28 +823,35 @@ tip o_f3 m "$SHA_B"
 cat >"$r/fakebin/gh" <<GH
 #!/usr/bin/env bash
 [[ "\$1" == api ]] && shift
-path="" jqx="" input=""
+method=GET path="" jqx="" input=""
 while [[ \$# -gt 0 ]]; do
   case "\$1" in
     --paginate|--slurp) shift ;;
     --jq) jqx="\$2"; shift 2 ;;
     --input) input="\$2"; shift 2 ;;
-    -X|-H) shift 2 ;;
+    -X) method="\$2"; shift 2 ;;
+    -H) shift 2 ;;
     *) path="\$1"; shift ;;
   esac
 done
-case "\$path" in
-  "repos/o/r/pulls?state=open&per_page=100") cat "$r/fx/pulls-pages.json" ;;
-  "repos/o/r/pulls")
-    [[ -n "\$input" ]] || { echo "fake gh: no input for pull request" >&2; exit 1; }
+printf '%s %s\n' "\$method" "\$path" >>"$r/gh-calls"
+case "\$method \$path" in
+  "GET repos/o/r/pulls?state=open&per_page=100") cat "$r/fx/pulls-pages.json" ;;
+  "POST repos/o/r/pulls")
+    [[ "\$input" == "-" ]] || { echo "fake gh: no input for pull request" >&2; exit 1; }
     cat >"$r/fx/pr-request.json"
     if [[ -n "\$jqx" ]]; then jq -r "\$jqx" <<<"{\"number\": \$(cat "$r/fx/new-pr-number")}"; else printf '{"number": %s}\n' "\$(cat "$r/fx/new-pr-number")"; fi ;;
-  repos/*/commits/*)
+  "PATCH repos/o/r/pulls/"*)
+    [[ "\$input" == "-" ]] || { echo "fake gh: no input for pull request patch" >&2; exit 1; }
+    cat >"$r/fx/pr-patch.json"
+    printf '{}\n' ;;
+  "GET repos/"*/commits/*)
+    printf '%s\n' "\$path" >>"$r/commit-calls"
     rest="\${path#repos/}"; slug="\${rest%/commits/*}"; ref="\${rest##*/commits/}"
     f="$r/fx/tip-\$(tr '/' '_' <<<"\$slug")-\$(tr '/' '_' <<<"\$ref").sha"
     [[ -f "\$f" ]] || { echo "fake gh: no tip for \$path" >&2; exit 1; }
     if [[ -n "\$jqx" ]]; then jq -r "\$jqx" <<<"{\"sha\": \"\$(cat "\$f")\"}"; else printf '{"sha": "%s"}\n' "\$(cat "\$f")"; fi ;;
-  *) echo "fake gh: \$path" >&2; exit 1 ;;
+  *) echo "fake gh: \$method \$path" >&2; exit 1 ;;
 esac
 GH
 chmod +x "$r/fakebin/gh"
@@ -803,57 +867,155 @@ pins_run() {
   COMMIT_NAME="Test Committer" COMMIT_EMAIL="test@example.com" GITHUB_REPOSITORY=o/r \
     PATH="$r/fakebin:$PATH" "$r/scripts/watch/update-pins.sh" 2>"$r/err"
 }
+: >"$r/commit-calls"
+: >"$r/gh-calls"
 if out="$(pins_run)" && [[ "$out" == "pr=42" ]] \
    && jq -e '.head == "watch/pins" and .base == "main" and (.draft // false) == false
               and (.body | contains("builds/_shared/feeds.json"))' "$r/fx/pr-request.json" >/dev/null \
-   && jq -e --arg d "$SHA_D" '.feeds[0].sha == $d' "$r/builds/_shared/feeds.json" >/dev/null \
-   && jq -e --arg c "$SHA_C" --arg e "$SHA_E" '.tree.sha == $c and .feeds[0].sha == $e' "$r/builds/b1/pins-main.json" >/dev/null \
+   && jq -e --arg d "$SHA_D" '.feeds[0].sha == $d' <<<"$(git -C "$r" show watch/pins:builds/_shared/feeds.json)" >/dev/null \
+   && jq -e --arg c "$SHA_C" --arg e "$SHA_E" '.tree.sha == $c and (.feeds[] | select(.name == "f2") | .sha) == $e' \
+        <<<"$(git -C "$r" show watch/pins:builds/b1/pins-main.json)" >/dev/null \
    && jq -e --arg c "$SHA_C" --arg e "$SHA_E" --arg b "$SHA_B" '
         .tree.sha == $c and (.feeds[] | select(.name == "f1") | .sha) == $e
-        and (.feeds[] | select(.name == "f3") | .sha) == $b' "$r/builds/b2/pins-main.json" >/dev/null \
+        and (.feeds[] | select(.name == "f3") | .sha) == $b' \
+        <<<"$(git -C "$r" show watch/pins:builds/b2/pins-main.json)" >/dev/null \
    && [[ "$(git -C "$r" log -1 --format='%an|%ae|%cn|%ce' watch/pins)" == "Test Committer|test@example.com|Test Committer|test@example.com" ]] \
    && [[ "$(git -C "$r" diff --name-only main..watch/pins | tr '\n' ' ')" == "builds/_shared/feeds.json builds/b1/pins-main.json builds/b2/pins-main.json " ]] \
    && git -C "$r" merge-base --is-ancestor main watch/pins \
    && git -C "$r" ls-remote --exit-code --heads origin watch/pins >/dev/null; then
   ok "update-pins: updates build pins and shared feeds, keeps overrides, opens one PR from main"
 else ng "update-pins: updates build pins and shared feeds, keeps overrides, opens one PR from main" "$out $(cat "$r/err")"; fi
-if jq -e --arg d "$SHA_D" --arg e "$SHA_E" '
-    (.feeds[] | select(.name == "f1") | .sha) == $d
-    and (.feeds[] | select(.name == "f2") | .sha) == $e' <<<"$("$r/scripts/build/pins.sh" b1)" >/dev/null; then
-  ok "update-pins: the resolved pins of the build see the updated shared feed"
-else ng "update-pins: the resolved pins of the build see the updated shared feed" "$("$r/scripts/build/pins.sh" b1 2>&1)"; fi
+if [[ "$(grep -c '/commits/' "$r/commit-calls")" == 5 ]]; then
+  ok "update-pins: each repository and ref tip is asked once"
+else ng "update-pins: each repository and ref tip is asked once" "$(cat "$r/commit-calls")"; fi
+git -C "$r" show main:builds/_shared/feeds.json | sed "/\"f1\"/s/$SHA_A/$SHA_D/" >"$r/exp-shared.json"
+git -C "$r" show watch/pins:builds/_shared/feeds.json >"$r/got-shared.json"
+git -C "$r" show main:builds/b1/pins-main.json | sed "/\"tree\"/s/$SHA_A/$SHA_C/; /\"f2\"/s/$SHA_B/$SHA_E/" >"$r/exp-b1.json"
+git -C "$r" show watch/pins:builds/b1/pins-main.json >"$r/got-b1.json"
+git -C "$r" show main:builds/b2/pins-main.json | sed "/\"tree\"/s/$SHA_A/$SHA_C/; /\"f1\"/s/$SHA_B/$SHA_E/" >"$r/exp-b2.json"
+git -C "$r" show watch/pins:builds/b2/pins-main.json >"$r/got-b2.json"
+if cmp -s "$r/exp-shared.json" "$r/got-shared.json" && cmp -s "$r/exp-b1.json" "$r/got-b1.json" \
+   && cmp -s "$r/exp-b2.json" "$r/got-b2.json"; then
+  ok "update-pins: only the changed sha values are replaced, format kept"
+else ng "update-pins: only the changed sha values are replaced, format kept" "$(diff -u "$r/exp-b1.json" "$r/got-b1.json" || true)"; fi
 printf '[[{"number":77,"head":{"ref":"watch/pins","repo":{"full_name":"o/r"}}}]]\n' >"$r/fx/pulls-pages.json"
-rm -f "$r/fx/pr-request.json"
+rm -f "$r/fx/pr-request.json" "$r/fx/pr-patch.json"
+: >"$r/gh-calls"
 before="$(git -C "$r" rev-parse watch/pins)"
-if out="$(pins_run)" && [[ "$out" == "pr=" && ! -e "$r/fx/pr-request.json" && "$(git -C "$r" rev-parse watch/pins)" == "$before" ]]; then
-  ok "update-pins: an open PR from the update branch is not duplicated"
-else ng "update-pins: an open PR from the update branch is not duplicated" "$out $(cat "$r/err")"; fi
+before_remote="$(git -C "$r" ls-remote origin refs/heads/watch/pins)"
+if out="$(pins_run)" && [[ "$out" == "pr=" && ! -e "$r/fx/pr-request.json" && ! -e "$r/fx/pr-patch.json" \
+   && "$(git -C "$r" rev-parse watch/pins)" == "$before" \
+   && "$(git -C "$r" ls-remote origin refs/heads/watch/pins)" == "$before_remote" ]] \
+   && ! grep -qE '^(PATCH|POST) ' "$r/gh-calls"; then
+  ok "update-pins: an open PR with the same content is left alone"
+else ng "update-pins: an open PR with the same content is left alone" "$out $(cat "$r/err")"; fi
+tip o_f2 m "$SHA_F"
+rm -f "$r/fx/pr-request.json" "$r/fx/pr-patch.json"
+: >"$r/gh-calls"
+before_main="$(git -C "$r" rev-parse main)"
+if out="$(pins_run)" && [[ "$out" == "pr=77" && ! -e "$r/fx/pr-request.json" ]] \
+   && grep -q '^PATCH repos/o/r/pulls/77$' "$r/gh-calls" \
+   && jq -e --arg new "${SHA_F:0:12}" '.body | contains("builds/b1/pins-main.json") and contains($new)' "$r/fx/pr-patch.json" >/dev/null \
+   && jq -e --arg f "$SHA_F" '(.feeds[] | select(.name == "f2") | .sha) == $f' \
+        <<<"$(git -C "$r" show watch/pins:builds/b1/pins-main.json)" >/dev/null \
+   && git -C "$r" merge-base --is-ancestor "$before_main" watch/pins \
+   && [[ "$(git -C "$r" rev-list --count "$before_main"..watch/pins)" == 1 ]] \
+   && [[ "$(git -C "$r" ls-remote origin refs/heads/watch/pins | cut -f1)" == "$(git -C "$r" rev-parse watch/pins)" ]]; then
+  ok "update-pins: an open PR is rebuilt and force pushed when an upstream tip moves"
+else ng "update-pins: an open PR is rebuilt and force pushed when an upstream tip moves" "$out $(cat "$r/err")"; fi
+git -C "$r" checkout -q main
+printf 'note\n' >"$r/NOTE.md"
+git -C "$r" add NOTE.md
+git -C "$r" commit -qm "advance main"
+git -C "$r" push -q origin main
+main_new="$(git -C "$r" rev-parse main)"
+rm -f "$r/fx/pr-request.json" "$r/fx/pr-patch.json"
+: >"$r/gh-calls"
+if out="$(pins_run)" && [[ "$out" == "pr=77" && ! -e "$r/fx/pr-request.json" && -e "$r/fx/pr-patch.json" ]] \
+   && grep -q '^PATCH repos/o/r/pulls/77$' "$r/gh-calls" \
+   && git -C "$r" merge-base --is-ancestor "$main_new" watch/pins \
+   && [[ "$(git -C "$r" rev-list --count "$main_new"..watch/pins)" == 1 ]] \
+   && jq -e --arg f "$SHA_F" '(.feeds[] | select(.name == "f2") | .sha) == $f' \
+        <<<"$(git -C "$r" show watch/pins:builds/b1/pins-main.json)" >/dev/null \
+   && [[ "$(git -C "$r" ls-remote origin refs/heads/watch/pins | cut -f1)" == "$(git -C "$r" rev-parse watch/pins)" ]]; then
+  ok "update-pins: an open PR is rebuilt from the new main tip when main moves"
+else ng "update-pins: an open PR is rebuilt from the new main tip when main moves" "$out $(cat "$r/err")"; fi
+rm -f "$r/fx/pr-request.json" "$r/fx/pr-patch.json"
+: >"$r/gh-calls"
+before="$(git -C "$r" rev-parse watch/pins)"
+before_remote="$(git -C "$r" ls-remote origin refs/heads/watch/pins)"
+if out="$(pins_run)" && [[ "$out" == "pr=" && ! -e "$r/fx/pr-request.json" && ! -e "$r/fx/pr-patch.json" \
+   && "$(git -C "$r" rev-parse watch/pins)" == "$before" \
+   && "$(git -C "$r" ls-remote origin refs/heads/watch/pins)" == "$before_remote" ]]; then
+  ok "update-pins: an open PR is left alone when neither main nor upstream moves"
+else ng "update-pins: an open PR is left alone when neither main nor upstream moves" "$out $(cat "$r/err")"; fi
 git -C "$r" checkout -q watch/pins
 git -C "$r" commit -q --allow-empty -m extra
 extra="$(git -C "$r" rev-parse HEAD)"
 git -C "$r" push -q origin watch/pins
 git -C "$r" checkout -q main
-printf '[[ ]]\n' >"$r/fx/pulls-pages.json"
-rm -f "$r/fx/pr-request.json"
+printf '[[]]\n' >"$r/fx/pulls-pages.json"
+rm -f "$r/fx/pr-request.json" "$r/fx/pr-patch.json"
 if out="$(pins_run)" && [[ "$out" == "pr=42" ]] && ! git -C "$r" merge-base --is-ancestor "$extra" watch/pins \
    && [[ "$(git -C "$r" rev-list --count main..watch/pins)" == 1 ]] \
    && [[ "$(git -C "$r" log -1 --format=%s watch/pins)" == "Update the main pins to the upstream tips" ]]; then
   ok "update-pins: a leftover branch without an open PR is replaced from main"
 else ng "update-pins: a leftover branch without an open PR is replaced from main" "$out $(cat "$r/err")"; fi
-git -C "$r" checkout -q main
 tip o_t1 m "$SHA_A"
 tip o_f1 m "$SHA_A"
 tip o_f2 m "$SHA_B"
 tip fork_f1 x "$SHA_B"
 tip o_f3 m "$SHA_B"
-printf '[[ ]]\n' >"$r/fx/pulls-pages.json"
-rm -f "$r/fx/pr-request.json"
+printf '[[]]\n' >"$r/fx/pulls-pages.json"
+rm -f "$r/fx/pr-request.json" "$r/fx/pr-patch.json"
 before_remote="$(git -C "$r" ls-remote origin refs/heads/watch/pins)"
 if out="$(pins_run)" && [[ "$out" == "pr=" && ! -e "$r/fx/pr-request.json" \
    && "$(git -C "$r" rev-parse HEAD)" == "$(git -C "$r" rev-parse main)" \
    && "$(git -C "$r" ls-remote origin refs/heads/watch/pins)" == "$before_remote" ]]; then
-  ok "update-pins: nothing changes and no PR is opened when the pins are at the tips"
-else ng "update-pins: nothing changes and no PR is opened when the pins are at the tips" "$out $(cat "$r/err")"; fi
+  ok "update-pins: no empty commit when the main pins are already at the tips"
+else ng "update-pins: no empty commit when the main pins are already at the tips" "$out $(cat "$r/err")"; fi
+tip o_f2 m "$SHA_F"
+git -C "$r" checkout -q main
+sed -i "s/$SHA_B/$SHA_F/" "$r/builds/b1/pins-main.json"
+git -C "$r" add builds/b1/pins-main.json
+git -C "$r" commit -qm "pins already at the tips"
+git -C "$r" push -q origin main
+git -C "$r" reset -q --soft HEAD~1
+git -C "$r" checkout -q HEAD -- builds/b1/pins-main.json
+rm -f "$r/fx/pr-request.json" "$r/fx/pr-patch.json"
+before_remote="$(git -C "$r" ls-remote origin refs/heads/watch/pins)"
+if out="$(pins_run)" && [[ "$out" == "pr=" && ! -e "$r/fx/pr-request.json" \
+   && "$(git -C "$r" ls-remote origin refs/heads/watch/pins)" == "$before_remote" ]]; then
+  ok "update-pins: reads the pins from the fetched main tip"
+else ng "update-pins: reads the pins from the fetched main tip" "$out $(cat "$r/err")"; fi
+git -C "$r" checkout -q watch/pins
+printf 'stray\n' >"$r/STRAY.md"
+git -C "$r" add STRAY.md
+git -C "$r" commit -qm stray
+git -C "$r" push -q origin watch/pins
+git -C "$r" checkout -q main
+printf '[[{"number":88,"head":{"ref":"watch/pins","repo":{"full_name":"o/r"}}}]]\n' >"$r/fx/pulls-pages.json"
+rm -f "$r/fx/pr-request.json" "$r/fx/pr-patch.json"
+: >"$r/gh-calls"
+if out="$(pins_run)" && [[ "$out" == "pr=" && ! -e "$r/fx/pr-request.json" && -e "$r/fx/pr-patch.json" ]] \
+   && jq -e '.state == "closed" and (keys == ["state"])' "$r/fx/pr-patch.json" >/dev/null \
+   && grep -q '^PATCH repos/o/r/pulls/88$' "$r/gh-calls" \
+   && ! git -C "$r" ls-remote --exit-code --heads origin watch/pins >/dev/null 2>&1 \
+   && ! git -C "$r" show-ref --verify --quiet refs/heads/watch/pins; then
+  ok "update-pins: an open PR is closed and its branch deleted when main already has the pins"
+else ng "update-pins: an open PR is closed and its branch deleted when main already has the pins" "$out $(cat "$r/err")"; fi
+tip o_f2 m "$SHA_E"
+printf '43\n' >"$r/fx/new-pr-number"
+printf '[[]]\n' >"$r/fx/pulls-pages.json"
+rm -f "$r/fx/pr-request.json" "$r/fx/pr-patch.json"
+: >"$r/gh-calls"
+if out="$(pins_run)" && [[ "$out" == "pr=43" ]] \
+   && jq -e '.head == "watch/pins" and .base == "main"' "$r/fx/pr-request.json" >/dev/null \
+   && jq -e --arg f "$SHA_E" '(.feeds[] | select(.name == "f2") | .sha) == $f' \
+        <<<"$(git -C "$r" show watch/pins:builds/b1/pins-main.json)" >/dev/null \
+   && [[ "$(git -C "$r" ls-remote origin refs/heads/watch/pins | cut -f1)" == "$(git -C "$r" rev-parse watch/pins)" ]]; then
+  ok "update-pins: a new PR is opened after the closed PR's branch is deleted"
+else ng "update-pins: a new PR is opened after the closed PR's branch is deleted" "$out $(cat "$r/err")"; fi
 rm -rf "$r"
 
 # --- the real builds compose ------------------------------------------

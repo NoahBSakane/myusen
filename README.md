@@ -36,7 +36,7 @@ GitHub Actions の `Build` を手動で起動する(入力 `build` を空にす�
 
 同じリポジトリの下書きでない pull request がビルド入力(`features/`・`devices/`・`builds/`・ビルド用スクリプト)を変えると、`PR Build` が影響するビルドをリリースせずに組み、同じコミットで `Checks` も通ったら承認なしで main に入れ、影響するビルドを main 向けに起動する(`scripts/build/affected.sh`、`scripts/pr/merge.sh`)。マージコミットは作らず、組んだコミットまで main を早送りするので、PR は main の先端に載せておく。遅れている PR は組まずに失敗する。ワークフローを変える PR は組むだけで、入れるのは手で行う。どのビルドにも影響しない PR(文書や lab の pins だけなど)は自動マージしない。
 
-`GITHUB_TOKEN` で作った PR は `pull_request` のワークフローが自動で始まらないため、`PR Build` は PR 番号を入力にした `workflow_dispatch` でも起動できる。この経路では API で PR を引き、開いていて下書きでなく、同じリポジトリの枝で main 向けであることを確かめ、その head のコミットを組む。`Checks` は PR の枝で起動し、組んだコミットと同じコミットでの成功を待つ(枝が先へ進んでいたら合わずに失敗する)。fork の PR・下書き・別リポジトリの枝は起動を拒否し、ワークフローを変える PR は自動マージしない。
+`GITHUB_TOKEN` で作った PR でも `pull_request` の実行は作られるが、承認待ち(`conclusion` が `action_required`)で止まり、動かない(`PR Build` 自身の `pull_request` の実行も残る)。そのため `PR Build` は PR 番号を入力にした `workflow_dispatch` でも起動できる。この経路では API で PR を引き(`scripts/pr/resolve.sh`)、開いていて下書きでなく、同じリポジトリの枝で main 向けであることを確かめ、その head のコミットを組む。`Checks` は PR の枝で起動し、組んだコミットと同じコミットでの成功を待つ(枝が先へ進んでいたら合わずに失敗する。承認待ちの実行は除く)。閉じた PR・下書き・fork・main 向けでない PR・別リポジトリの base は起動を拒否し、ワークフローを変える PR は自動マージしない。
 
 手元では、pins-main.json の SHA で OpenWrt ツリーを取り出してから:
 
@@ -71,7 +71,7 @@ lab は `builds/<機種>-<役割>/pins-lab.json` があるビルドだけ。`umu
 
 `Watch` ワークフローが毎日、固定した各ツリー・feed と上流ビルダー・カーネルの版を上流の先端と比べ、変わったパスを S(セキュリティ)/B(当方に効く修正)/R(挙動要確認)/N(他機種のみ)に分けて 1 つの Issue にまとめる。S と OpenWrt のセキュリティ勧告は非公開の宛先にだけ出す。宛先の非公開リポジトリが `watch-private.yml` を呼べば、そのリポジトリ自身のトークンで自分の Issue に書く(個人のトークンは要らない)。公開側の `Watch` から変数 `WATCH_PRIVATE_REPO` と secret `WATCH_PRIVATE_TOKEN` で送ることもできる。台帳の行は、上流に入ったこと(PR のマージ、パッチの逆適用)が分かれば自動で閉じる。
 
-各ビルドの `pins-main.json` が指すツリーと feed の先端が進んでいれば、`builds/<名前>/pins-main.json` の SHA を更新する PR を `watch/pins` 枝から 1 つ作り、`PR Build` を起動する。共有ファイル(`builds/_shared/*.json`)で定義した feed は共有ファイルの SHA を更新し、ビルドの `pins-main.json` で同じ名前の feed を差し替えている場合はビルド側だけを更新する。枝は main の先端から切り、その枝から開いた PR が既にある間は重ねて作らない。開いている PR の無い枝が残っていれば main から作り直す。
+各ビルドの `pins-main.json` が指すツリーと feed の先端が進んでいれば、`builds/<名前>/pins-main.json` の SHA を更新する PR を `watch/pins` 枝から 1 つ作り、`PR Build` を `workflow_dispatch` で起動する。共有ファイル(`builds/_shared/*.json`)で定義した feed は共有ファイルの SHA を更新し、ビルドの `pins-main.json` で同じ名前の feed を差し替えている場合はビルド側だけを更新する。枝は main の先端から切り、main の先端の pins を基準に、変わった SHA の値だけを書き換えて作る。`watch/pins` 枝から開いた PR が既にあるときは、main か上流の先端が進んでいれば枝を main の先端から作り直して force push し、PR の本文を更新して同じ PR 番号で `PR Build` を起動し直す。作り直した中身が開いている PR の head と同じなら、何も push せず起動もしない。main の先端が既に上流の先端の pins になっていて、開いている PR の head と中身が違うときは、PR にコメントを付けずに閉じて `watch/pins` 枝を消し、何も起動しない。開いている PR の無い枝が残っていれば main から作り直す。
 
 ## 再配布に条件があるバイナリ
 

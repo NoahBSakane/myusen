@@ -8,11 +8,14 @@
 # changes on a branch.
 # Only same-repository, non-draft pull requests: the signing secret must
 # never reach a fork.
-# A pull request made with GITHUB_TOKEN (the watch's pin updates) starts no
-# pull_request workflow, so the same run can be started by workflow_dispatch
-# with the pull request number. It checks the pull request through the API,
-# runs Checks on the same commit, and checks out, builds and merges that
-# commit only.
+# A pull request made with GITHUB_TOKEN (the watch's pin updates) gets a
+# pull_request run created, but it waits for approval (conclusion
+# action_required) and does not run. The same run can be started by
+# workflow_dispatch with the pull request number instead; the pull_request run
+# waiting for approval does not do the work. It checks the pull request
+# through the API (scripts/pr/resolve.sh), runs Checks on the same commit, and
+# checks out, builds and merges that commit only. The merge ignores Checks runs
+# waiting for approval.
 name: PR Build
 
 on:
@@ -63,27 +66,11 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$EVENT" == workflow_dispatch ]]; then
-            [[ "$INPUT_PR" =~ ^[0-9]+$ ]] || { echo "::error::pr input is not a pull request number"; exit 1; }
-            info="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$INPUT_PR")"
-            if ! jq -e --arg repo "$GITHUB_REPOSITORY" '
-              .state == "open" and (.draft | not)
-              and .head.repo.full_name == $repo
-              and .base.repo.full_name == $repo and .base.ref == "main"
-              and (.head.sha | test("^[0-9a-f]{40}$"))' <<<"$info" >/dev/null; then
-              echo "::error::pull request #$INPUT_PR cannot be built automatically (closed, draft, fork, other repository or not based on main)"
-              exit 1
-            fi
-            number="$INPUT_PR"
-            head="$(jq -r .head.sha <<<"$info")"
-            head_ref="$(jq -r .head.ref <<<"$info")"
-            base="$(jq -r .base.sha <<<"$info")"
+            scripts/pr/resolve.sh "$GITHUB_REPOSITORY" "$INPUT_PR" >>"$GITHUB_OUTPUT"
           else
-            number="$EVENT_PR"
-            head="$EVENT_HEAD"
-            head_ref="$EVENT_HEAD_REF"
-            base="$EVENT_BASE"
+            printf 'number=%s\nhead=%s\nhead_ref=%s\nbase=%s\n' \
+              "$EVENT_PR" "$EVENT_HEAD" "$EVENT_HEAD_REF" "$EVENT_BASE" >>"$GITHUB_OUTPUT"
           fi
-          printf 'number=%s\nhead=%s\nhead_ref=%s\nbase=%s\n' "$number" "$head" "$head_ref" "$base" >>"$GITHUB_OUTPUT"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -183,7 +170,10 @@ jobs:
           set -euo pipefail
           for attempt in $(seq 1 60); do
             runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/lint.yml/runs?head_sha=$HEAD_SHA&per_page=100")"
-            state="$(jq -r --arg sha "$HEAD_SHA" '[.workflow_runs[] | select(.head_sha == $sha)] | sort_by(.created_at) | last // {} | "\(.status // "missing") \(.conclusion // "-")"' <<<"$runs")"
+            state="$(jq -r --arg sha "$HEAD_SHA" '
+              [.workflow_runs[] | select(.head_sha == $sha and .conclusion != "action_required")]
+              | sort_by(.created_at) | last // {}
+              | "\(.status // "missing") \(.conclusion // "-")"' <<<"$runs")"
             case "$state" in
               "completed success") break ;;
               "completed "*) echo "::error::Checks did not pass on $HEAD_SHA ($state)"; exit 1 ;;

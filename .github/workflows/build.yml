@@ -67,7 +67,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: build-${{ github.ref }}-${{ inputs.channel || 'main' }}-${{ inputs.build || 'all' }}
+  # A dispatched PR Build runs on refs/heads/main like a main build, so a
+  # publish=false call with a builder_ref other than main gets a group of its
+  # own. Pull request runs, direct manual runs (builder_ref empty) and main
+  # builds keep the group names they had.
+  group: build-${{ github.ref }}-${{ inputs.channel || 'main' }}-${{ inputs.build || 'all' }}${{ github.event_name == 'workflow_dispatch' && !inputs.publish && inputs.builder_ref != '' && inputs.builder_ref != 'main' && format('-pr-{0}', inputs.builder_ref) || '' }}
   cancel-in-progress: false
 
 jobs:

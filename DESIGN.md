@@ -34,7 +34,7 @@
   - 入れない: イメージ選択サイト、カスタムイメージ(ビルド後の追加は kmod フィードで足りる)。
 - 上流の共通 overlay(初期設定)から写すもの: WAN からの着信を DROP、BCP38、NTP の配布(NTP サーバーと DHCP の通知)、管理画面を HTTPS へ転送、sysupgrade で消える設定ファイルを残す仕組み。SSH の root 空パスワードでのログインは写さない。
 - 監視(watch): 既存の `watch-upstream` を拡張し、Tier 0〜2 を対象に足す。分類(S/B/R/N)は流用。毎日動かし、セキュリティ分類(S)だけ非公開で知らせ、他は公開リポジトリの Issue にする。
-- 上流の更新の取り込み: 各ビルドの `pins-main.json` が指すツリーと feed の先端が進んだら、`builds/<名前>/pins-main.json` の SHA を更新する PR を `watch/pins` 枝から 1 つ作り、`PR Build` を起動する。共有ファイル(`builds/_shared/*.json`)で定義した feed は共有ファイルの SHA を更新し、ビルドの `pins-main.json` で同じ名前の feed を差し替えている場合はビルド側だけを更新する。枝は main の先端から切り、その枝から開いた PR が既にある間は重ねて作らない。開いている PR の無い枝が残っていれば main から作り直す。
+- 上流の更新の取り込み: 各ビルドの `pins-main.json` が指すツリーと feed の先端が進んだら、`builds/<名前>/pins-main.json` の SHA を更新する PR を `watch/pins` 枝から 1 つ作り、`PR Build` を起動する。`GITHUB_TOKEN` で作った PR でも `pull_request` の実行は作られるが、承認待ち(`conclusion` が `action_required`)で止まって動かない(`PR Build` 自身の `pull_request` の実行も残る)ため、PR 番号を入力にした `workflow_dispatch` で `PR Build` を起動する。共有ファイル(`builds/_shared/*.json`)で定義した feed は共有ファイルの SHA を更新し、ビルドの `pins-main.json` で同じ名前の feed を差し替えている場合はビルド側だけを更新する。枝は main の先端から切り、main の先端の pins を基準に、変わった SHA の値だけを書き換えて作る。`watch/pins` 枝から開いた PR が既にあるときは、main か上流の先端が進んでいれば枝を main の先端から作り直して force push し、PR の本文を更新して同じ PR 番号で `PR Build` を起動し直す。作り直した中身が開いている PR の head と同じなら、何も push せず起動もしない。main の先端が既に上流の先端の pins になっていて、開いている PR の head と中身が違うときは、PR にコメントを付けずに閉じて `watch/pins` 枝を消し、何も起動しない。開いている PR の無い枝が残っていれば main から作り直す。
 
 ## 3. チャンネル・関門・台帳
 
