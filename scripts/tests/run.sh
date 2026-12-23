@@ -303,6 +303,30 @@ else ng "fingerprint: a shared feature changes both builds alike" "$d4 $d5"; fi
 printf 'extra\n' >>"$r/builds/b2/build.conf"
 d6="$("$r/scripts/build/fingerprint.sh" b1 main)"
 if [[ "$d6" == "$d5" ]]; then ok "fingerprint: another build's conf does not count"; else ng "fingerprint: another build's conf does not count" "$d5 $d6"; fi
+printf '{}\n' >"$r/builds/b1/pins-lab.json"
+for f in affected changed plan prune; do printf '# note\n' >>"$r/scripts/build/$f.sh"; done
+if [[ "$("$r/scripts/build/fingerprint.sh" b1 main)" == "$d5" ]]; then ok "fingerprint: lab pins and the scripts that only choose builds do not count"
+else ng "fingerprint: lab pins and the scripts that only choose builds do not count"; fi
+mkdir -p "$r/features/b/files" "$r/.github/workflows"
+printf 'x\n' >"$r/features/b/files/run"
+printf 'jobs:\n  # one\n  a: 1\n' >"$r/.github/workflows/build.yml"
+fp() { "$r/scripts/build/fingerprint.sh" b1 main; }
+was="$(fp)"
+chmod +x "$r/features/b/files/run"
+if [[ "$(fp)" != "$was" ]]; then ok "fingerprint: the executable bit of an overlay file counts"; else ng "fingerprint: the executable bit of an overlay file counts"; fi
+was="$(fp)"
+printf 'jobs:\n  # two\n  # three\n  a: 1\n' >"$r/.github/workflows/build.yml"
+if [[ "$(fp)" == "$was" ]]; then ok "fingerprint: a comment in the workflow does not count"; else ng "fingerprint: a comment in the workflow does not count"; fi
+printf 'jobs:\n  a: 2\n' >"$r/.github/workflows/build.yml"
+if [[ "$(fp)" != "$was" ]]; then ok "fingerprint: a step of the workflow counts"; else ng "fingerprint: a step of the workflow counts"; fi
+was="$(fp)"
+for f in scripts/build/compose.sh scripts/build/collect.sh scripts/lib/common.sh scripts/check/config.sh scripts/check/image.sh builds/_shared/feeds.json; do
+  cp "$r/$f" "$r/saved"
+  if [[ "$f" == *.json ]]; then sed -i "s/$SHA_A/$SHA_B/" "$r/$f"; else printf '# note\n' >>"$r/$f"; fi
+  if [[ "$(fp)" != "$was" ]]; then ok "fingerprint: $f counts"; else ng "fingerprint: $f counts"; fi
+  cat "$r/saved" >"$r/$f"
+done
+d6="$(fp)"
 sed -i "s/$SHA_A/$SHA_B/" "$r/builds/b1/pins-main.json"
 d7="$("$r/scripts/build/fingerprint.sh" b1 main)"
 if [[ "$d7" != "$d6" ]]; then ok "fingerprint: changed pins change the fingerprint"; else ng "fingerprint: changed pins change the fingerprint" "$d6"; fi
@@ -348,6 +372,14 @@ printf '[[%s,%s]]\n' \
   "$(rel b1-main-20261101T000000Z-8 '[{"name":"build-inputs.json","id":12}]')" \
   "$(rel b1-main-20261201T000000Z-9 '[{"name":"build-inputs.json","id":11}]')" >"$r/api/releases-pages.json"
 if [[ "$(changed_out)" == 'builds=[]' ]]; then ok "changed: compares with the newest main release"; else ng "changed: compares with the newest main release" "$(cat "$r/err")"; fi
+printf '[[%s],[%s]]\n' \
+  "$(rel b1-main-20261101T000000Z-8 '[{"name":"build-inputs.json","id":12}]')" \
+  "$(rel b1-main-20261201T000000Z-9 '[{"name":"build-inputs.json","id":11}]')" >"$r/api/releases-pages.json"
+if [[ "$(changed_out)" == 'builds=[]' ]]; then ok "changed: reads every page of the releases"; else ng "changed: reads every page of the releases" "$(cat "$r/err")"; fi
+printf '<html>\n' >"$r/api/asset-11.json"
+if [[ "$(changed_out)" == 'builds=["b1"]' ]]; then ok "changed: an unreadable build-inputs.json builds"; else ng "changed: an unreadable build-inputs.json builds" "$(cat "$r/err")"; fi
+rm "$r/api/asset-11.json"
+if changed_out >/dev/null; then ng "changed: a failed download stops"; else ok "changed: a failed download stops"; fi
 rm -f "$r/api/releases-pages.json"
 if changed_out >/dev/null; then ng "changed: an API failure stops"; else ok "changed: an API failure stops"; fi
 rm -rf "$r"
@@ -447,6 +479,13 @@ if jq -e '.status == "promote"' <<<"$out" >/dev/null; then ok "candidate: a bug 
 set_cand "$(cand_rel $((NOW - 8 * 86400)) 20 "$good_assets")" "$(cand_issue $((NOW - 2 * 86400)) 1)"
 out="$(cand)"
 if jq -e '.status == "promote"' <<<"$out" >/dev/null; then ok "candidate: a pull request labeled bug does not count"; else ng "candidate: a pull request labeled bug does not count" "$out"; fi
+set_cand "$(cand_rel $((NOW - 8 * 86400)) 20 "$good_assets")" "$(cand_issue $((NOW - 2 * 86400)) | jq -c '. + {state: "closed"}')"
+out="$(cand)"
+if jq -e '.status == "blocked"' <<<"$out" >/dev/null; then ok "candidate: a bug Issue closed since still blocks that release"; else ng "candidate: a bug Issue closed since still blocks that release" "$out"; fi
+printf '[[%s],[%s]]\n' "$(cand_rel $((NOW - 3 * 86400)) 21 "$good_assets")" "$(cand_rel $((NOW - 8 * 86400)) 20 "$good_assets")" >"$r/api/releases-pages.json"
+printf '[[],[%s]]\n' "$(cand_issue $((NOW - 2 * 86400)))" >"$r/api/issues-pages.json"
+out="$(cand)"
+if jq -e '.status == "blocked"' <<<"$out" >/dev/null; then ok "candidate: reads every page of releases and Issues"; else ng "candidate: reads every page of releases and Issues" "$out"; fi
 # A bug between the two releases blocks the older but not the newer.
 set_cand "$(cand_rel $((NOW - 10 * 86400)) 19 "$good_assets"),$(cand_rel $((NOW - 8 * 86400)) 20 "$good_assets")" "$(cand_issue $((NOW - 9 * 86400)))"
 out="$(cand)"
@@ -526,10 +565,26 @@ if promote_run && [[ "$(cat "$r/fx/created.tag")" == "$sealed_tag" ]] \
    && [[ "$(head -n1 "$r/fx/created.notes")" == "## b1(sealed)" ]] && grep -q 'kernel 1' "$r/fx/created.notes"; then
   ok "promote: copies the main assets into a sealed release"
 else ng "promote: copies the main assets into a sealed release" "$(cat "$r/fx/created.args" "$r/fx/created.notes" "$r/err" 2>/dev/null)"; fi
+jq '.body = "## b1\n\n- kernel 1\n"' "$r/fx/release-$main_tag.json" >"$r/fx/old.json" && mv "$r/fx/old.json" "$r/fx/release-$main_tag.json"
+if promote_run && [[ "$(head -n1 "$r/fx/created.notes")" == "## b1(sealed)" ]]; then ok "promote: a heading without a channel gets one too"
+else ng "promote: a heading without a channel gets one too" "$(cat "$r/fx/created.notes" "$r/err")"; fi
 printf 'broken\n' >>"$r/fx/assets-$main_tag/image.bin"
 rm -f "$r/fx/created.tag" "$r/fx/created.args"
 if promote_run; then ng "promote: a bad checksum stops before publishing"; else ok "promote: a bad checksum stops before publishing"; fi
 if [[ ! -e "$r/fx/created.tag" ]]; then ok "promote: no release is created after a bad checksum"; else ng "promote: no release is created after a bad checksum"; fi
+# b1 is still broken; b2 comes after it and is fine.
+cp -R "$r/builds/b1" "$r/builds/b2"
+other="${main_tag/#b1/b2}"
+mkdir -p "$r/fx/assets-$other"
+printf 'ok\n' >"$r/fx/assets-$other/image.bin"
+(cd "$r/fx/assets-$other" && sha256sum image.bin >sha256sums)
+cp "$r/fx/release-$main_tag.json" "$r/fx/release-$other.json"
+jq -c --arg t "$other" '[[., (. + {tag_name: $t})]]' "$r/fx/rel.json" >"$r/fx/releases-pages.json"
+if GITHUB_REPOSITORY=o/r NOW_EPOCH=$NOW PATH="$r/fakebin:$PATH" "$r/scripts/release/promote.sh" 2>"$r/err"; then ng "promote: one failed build fails the run"
+elif grep -q 'not promoted: b1$' "$r/err"; then ok "promote: one failed build fails the run"
+else ng "promote: one failed build fails the run" "$(cat "$r/err")"; fi
+if [[ "$(cat "$r/fx/created.tag" 2>/dev/null)" == "${sealed_tag/#b1/b2}" ]]; then ok "promote: the builds after a failed one are still promoted"
+else ng "promote: the builds after a failed one are still promoted" "$(cat "$r/err")"; fi
 rm -rf "$r"
 
 # --- affected (pull request builds) ---------------------------------------
@@ -562,9 +617,50 @@ aff_check builds/_shared/feeds.json '["b1"]' "a shared feed reaches the builds t
 aff_check scripts/build/compose.sh '["b1","b2"]' "a build script reaches every build"
 aff_check scripts/lib/common.sh '["b1","b2"]' "the common library reaches every build"
 aff_check scripts/check/config.sh '["b1","b2"]' "the config check reaches every build"
+aff_check scripts/check/image.sh '["b1","b2"]' "the image check reaches every build"
+aff_check .github/workflows/build.yml '["b1","b2"]' "the build workflow reaches every build"
+aff_check builds/b1/pins-main.json '["b1"]' "the main pins reach that build"
+aff_check builds/b1/pins-lab.json '[]' "the lab pins reach no main build"
+aff_check scripts/build/prune.sh '[]' "a script that only tidies releases reaches no build"
 aff_check README.md '[]' "README reaches no build"
 aff_check scripts/watch/watch.sh '[]' "the watch reaches no build"
 aff_check ledger/ledger.yaml '[]' "the ledger reaches no build"
+rm -rf "$r"
+
+# --- merge (pull requests) ------------------------------------------------
+# A fake gh over one pull request: "refuse" makes GitHub turn the update of
+# the branch down, and a moved branch marks the pull request as merged.
+r="$(fixture)"
+mkdir -p "$r/fakebin"
+cat >"$r/fakebin/gh" <<GH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$r/calls"
+case "\$*" in
+  "api repos/o/r/pulls/7") cat "$r/pr.json" ;;
+  "api -X PATCH repos/o/r/git/refs/heads/main "*)
+    [[ ! -f "$r/refuse" ]] || { echo "Update is not a fast forward (HTTP 422)" >&2; exit 1; }
+    jq '.merged = true | .state = "closed"' "$r/pr.json" >"$r/pr.new" && mv "$r/pr.new" "$r/pr.json" ;;
+  "api -X DELETE repos/o/r/git/refs/heads/topic/x") ;;
+  *) echo "fake gh: \$*" >&2; exit 1 ;;
+esac
+GH
+chmod +x "$r/fakebin/gh"
+merge_pr() { # JQ_CHANGE: run merge.sh on the pull request with this change
+  jq -n --arg h "$SHA_A" '{state: "open", draft: false, merged: false, head: {sha: $h, ref: "topic/x"}, base: {ref: "main"}}' | jq "$1" >"$r/pr.json"
+  : >"$r/calls"
+  MERGE_WAIT=0 PATH="$r/fakebin:$PATH" "$r/scripts/pr/merge.sh" o/r 7 "$SHA_A" 2>"$r/err"
+}
+if [[ "$(merge_pr .)" == merged=true ]] && grep -qx "api -X PATCH repos/o/r/git/refs/heads/main -f sha=$SHA_A -F force=false" "$r/calls" \
+   && [[ "$(tail -n1 "$r/calls")" == "api -X DELETE repos/o/r/git/refs/heads/topic/x" ]]; then ok "merge: moves main to the tested commit, then deletes the branch"
+else ng "merge: moves main to the tested commit, then deletes the branch" "$(cat "$r/calls" "$r/err")"; fi
+for change in '.head.sha = "new"' '.draft = true' '.state = "closed"'; do
+  if [[ "$(merge_pr "$change")" == merged=false ]] && ! grep -q -- '-X' "$r/calls"; then ok "merge: nothing happens with $change"
+  else ng "merge: nothing happens with $change" "$(cat "$r/calls" "$r/err")"; fi
+done
+touch "$r/refuse"
+if out="$(merge_pr .)"; then ng "merge: fails when main has moved on" "$out"
+elif [[ -z "$out" ]] && ! grep -q DELETE "$r/calls"; then ok "merge: fails when main has moved on"
+else ng "merge: fails when main has moved on" "$out"; fi
 rm -rf "$r"
 
 # --- pages ----------------------------------------------------------------

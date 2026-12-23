@@ -177,7 +177,7 @@ README.md / LICENSE / SECURITY.md
 - SECURITY.md と非公開の報告窓口を用意する。受け付けるのは Issue、PR、機種追加の依頼、Discussions。
 - 成果物の置き場:
   - sealed: Releases(3 世代)。
-  - main: pre-release(3 世代。7 日ラグの昇格候補として 8 日未満のものは 3 世代を超えて残す)。
+  - main: pre-release(3 世代。7 日ラグの昇格候補として 14 日未満のものは 3 世代を超えて残す)。
   - lab: `umusen` の Releases(試験中と分かる名前で、2〜3 世代)。
   - 添付: sysupgrade イメージ、sha256sums、manifest、pins-used.json、鮮度指標(§1)、attestation。
   - kmod フィード: GitHub Pages を正とし、Releases にも同じものを tar.zst 1 つにまとめて付ける。
