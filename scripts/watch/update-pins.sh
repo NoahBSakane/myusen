@@ -142,6 +142,15 @@ for rel in "${files[@]}"; do
     cat "$work/next.json" >"$wt/$rel"
   done < <(jq -r --arg file "$rel" '
     .[] | select(.file == $file) | [.kind, .name, .old, .new] | @tsv' "$work/updates.json")
+  while IFS=$'\t' read -r kind name new; do
+    if [[ "$kind" == tree ]]; then
+      got="$(jq -r --arg name "$name" '.tree | select(.name == $name) | .sha // empty' "$wt/$rel" 2>/dev/null)" || got=""
+    else
+      got="$(jq -r --arg name "$name" '[.feeds[]? | select(.name == $name) | .sha] | first // empty' "$wt/$rel" 2>/dev/null)" || got=""
+    fi
+    [[ "$got" == "$new" ]] || log::die "$rel: $name: expected sha $new, got ${got:-nothing}"
+  done < <(jq -r --arg file "$rel" '
+    .[] | select(.file == $file) | [.kind, .name, .new] | @tsv' "$work/updates.json")
 done
 
 changed=false

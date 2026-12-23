@@ -33,7 +33,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: pr-build-${{ github.event.pull_request.number || inputs.pr }}
+  group: pr-build-${{ github.event_name }}-${{ github.event.pull_request.number || inputs.pr }}
   cancel-in-progress: true
 
 jobs:
@@ -53,6 +53,14 @@ jobs:
       head: ${{ steps.pr.outputs.head }}
       head_ref: ${{ steps.pr.outputs.head_ref }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          # A dispatched run starts on main; the resolve and check scripts
+          # come from that commit, before the pull request's head is fetched.
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
       - name: Resolve the pull request
         id: pr
         env:

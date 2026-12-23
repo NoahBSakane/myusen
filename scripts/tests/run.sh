@@ -1033,6 +1033,102 @@ if out="$(pins_run)" && [[ "$out" == "pr=43" ]] \
 else ng "update-pins: a new PR is opened after the closed PR's branch is deleted" "$out $(cat "$r/err")"; fi
 rm -rf "$r"
 
+# --- update-pins: a pins format that is not one entry per line fails ----
+r="$(fixture)"
+SHA_G=7777777777777777777777777777777777777777
+mkdir -p "$r/fakebin"
+printf '{"feeds":[{"name":"f1","repo":"https://github.com/o/f1.git","ref":"m","sha":"%s"}]}\n' "$SHA_A" >"$r/builds/_shared/feeds.json"
+cat >"$r/builds/b1/pins-main.json" <<EOF
+{
+  "tree": {"name": "t1", "repo": "https://github.com/o/t1.git", "ref": "m", "sha": "$SHA_A"},
+  "shared": ["_shared/feeds.json"],
+  "feeds": [
+    {
+      "name": "f2",
+      "repo": "https://github.com/o/f2.git",
+      "ref": "m",
+      "sha": "$SHA_B"
+    }
+  ]
+}
+EOF
+cat >"$r/fakebin/gh" <<GH
+#!/usr/bin/env bash
+[[ "\$1" == api ]] && shift
+path="" jqx=""
+while [[ \$# -gt 0 ]]; do
+  case "\$1" in
+    --paginate|--slurp) shift ;;
+    --jq) jqx="\$2"; shift 2 ;;
+    *) path="\$1"; shift ;;
+  esac
+done
+printf '%s\n' "\$path" >>"$r/gh-calls"
+case "\$path" in
+  "repos/o/r/pulls?state=open&per_page=100") printf '[[]]\n'; exit 0 ;;
+  "repos/o/t1/commits/m") sha="$SHA_A" ;;
+  "repos/o/f1/commits/m") sha="$SHA_A" ;;
+  "repos/o/f2/commits/m") sha="$SHA_G" ;;
+  *) echo "fake gh: \$path" >&2; exit 1 ;;
+esac
+if [[ -n "\${jqx:-}" ]]; then jq -r "\$jqx" <<<"{\"sha\": \"\$sha\"}"; else printf '{"sha": "%s"}\n' "\$sha"; fi
+GH
+chmod +x "$r/fakebin/gh"
+git -C "$r" init -q -b main
+git -C "$r" config user.email t@example.com
+git -C "$r" config user.name t
+git -C "$r" add -A
+git -C "$r" commit -qm base
+git init -q --bare "$r/remote.git"
+git -C "$r" remote add origin "$r/remote.git"
+git -C "$r" push -q -u origin main
+: >"$r/gh-calls"
+if out="$(pins_run)"; then
+  ng "update-pins: a feed spanning several lines fails without opening a PR or pushing" "$out"
+elif ! grep -q "builds/b1/pins-main.json: f2: expected sha $SHA_G" "$r/err"; then
+  ng "update-pins: a feed spanning several lines fails without opening a PR or pushing" "$(cat "$r/err")"
+elif grep -qE '^(POST|PATCH) ' "$r/gh-calls" \
+   || git -C "$r" ls-remote --exit-code --heads origin watch/pins >/dev/null 2>&1 \
+   || git -C "$r" show-ref --verify --quiet refs/heads/watch/pins; then
+  ng "update-pins: a feed spanning several lines fails without opening a PR or pushing" "$(cat "$r/gh-calls")"
+else
+  ok "update-pins: a feed spanning several lines fails without opening a PR or pushing"
+fi
+rm -rf "$r"
+
+# --- workflows check out before running scripts ---------------------------
+if out="$(python3 - "$SRC" <<'PY'
+import pathlib
+import sys
+import yaml
+
+root = pathlib.Path(sys.argv[1])
+bad = []
+for wf in sorted((root / ".github" / "workflows").glob("*.yml")):
+    data = yaml.safe_load(wf.read_text(encoding="utf-8")) or {}
+    for job_name, job in (data.get("jobs") or {}).items():
+        if not isinstance(job, dict):
+            continue
+        checked_out = False
+        for step in job.get("steps") or []:
+            if not isinstance(step, dict):
+                continue
+            uses = step.get("uses")
+            if isinstance(uses, str) and uses.startswith("actions/checkout@"):
+                checked_out = True
+            run = step.get("run")
+            if isinstance(run, str) and "scripts/" in run and not checked_out:
+                bad.append(f"{wf.name}: {job_name}: {step.get('name', 'unnamed step')}")
+if bad:
+    print("\n".join(bad))
+    sys.exit(1)
+PY
+)"; then
+  ok "workflows: check out before running scripts"
+else
+  ng "workflows: check out before running scripts" "$out"
+fi
+
 # --- the real builds compose ------------------------------------------
 for b in "$SRC"/builds/*/; do
   b="$(basename "$b")"; [[ "$b" == _* ]] && continue
