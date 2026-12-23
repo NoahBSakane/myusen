@@ -3,7 +3,8 @@
 # release of each build that is LAG_DAYS old and has had no bug Issue filed
 # since it was published is copied as a sealed release with the same assets
 # (no rebuild, same bytes and attestations). Old sealed releases beyond the
-# newest 3 are removed.
+# newest 3 are removed. The builds are independent: one that cannot be promoted
+# does not hold back the others, but the run fails at the end.
 #
 # Usage: promote.sh [BUILD...]    needs GH_TOKEN and GITHUB_REPOSITORY
 #   no BUILD: every builds/<name>/ that has pins-main.json
@@ -29,7 +30,31 @@ if ((${#builds[@]} == 0)); then
     LC_ALL=C sort | while IFS= read -r b; do [[ -f "$ROOT/builds/$b/pins-main.json" ]] && printf '%s\n' "$b"; done)
 fi
 
+# promote_one BUILD MAIN_TAG SEALED_TAG: copy one main release. Every step is
+# checked here, because errexit is off in a function whose result is tested.
+promote_one() {
+  local b="$1" main_tag="$2" sealed_tag="$3" d="$work/$1" target
+  mkdir -p "$d/assets"
+  gh release download "$main_tag" --repo "$repo" --dir "$d/assets" ||
+    { log::error "$b: could not download $main_tag"; return 1; }
+  (cd "$d/assets" && sha256sum -c --quiet sha256sums >/dev/null) ||
+    { log::error "$b: $main_tag does not match its sha256sums"; return 1; }
+  gh api "repos/$repo/releases/tags/$main_tag" >"$d/release.json" ||
+    { log::error "$b: could not read $main_tag"; return 1; }
+  # Releases made before the lab channel have no "(main)" in their heading.
+  jq -r .body "$d/release.json" | awk -v b="$b" \
+    'NR == 1 && ($0 == "## " b || $0 == "## " b "(main)") { $0 = "## " b "(sealed)" } { print }' >"$d/notes.md" || return 1
+  target="$(jq -er .target_commitish "$d/release.json")" || return 1
+  if ! gh release create "$sealed_tag" --repo "$repo" --target "$target" --title "$b sealed $(date -u +%F)" \
+    --notes-file "$d/notes.md" "$d/assets"/*; then
+    gh release delete "$sealed_tag" --repo "$repo" --yes --cleanup-tag || true
+    log::error "$b: could not publish $sealed_tag"
+    return 1
+  fi
+}
+
 promoted=0
+failed=()
 for b in "${builds[@]}"; do
   decision="$("$ROOT/scripts/release/candidate.sh" "$repo" "$b")"
   status="$(jq -r .status <<<"$decision")"
@@ -43,19 +68,11 @@ for b in "${builds[@]}"; do
     promote)
       main_tag="$(jq -r .main_tag <<<"$decision")"
       sealed_tag="$(jq -r .sealed_tag <<<"$decision")"
-      d="$work/$b"
-      mkdir -p "$d/assets"
       log::info "$b: promoting $main_tag -> $sealed_tag"
-      gh release download "$main_tag" --repo "$repo" --dir "$d/assets"
-      (cd "$d/assets" && sha256sum -c --quiet sha256sums >/dev/null) || log::die "$b: $main_tag does not match its sha256sums"
-      gh api "repos/$repo/releases/tags/$main_tag" >"$d/release.json"
-      jq -r .body "$d/release.json" | awk 'NR == 1 { sub(/\(main\)$/, "(sealed)") } { print }' >"$d/notes.md"
-      target="$(jq -r .target_commitish "$d/release.json")"
-      title="$b sealed $(date -u +%F)"
-      if ! gh release create "$sealed_tag" --repo "$repo" --target "$target" --title "$title" \
-        --notes-file "$d/notes.md" "$d/assets"/*; then
-        gh release delete "$sealed_tag" --repo "$repo" --yes --cleanup-tag || true
-        log::die "$b: could not publish $sealed_tag"
+      if ! promote_one "$b" "$main_tag" "$sealed_tag"; then
+        summary "- $b: $main_tag を昇格できなかった"
+        failed+=("$b")
+        continue
       fi
       summary "- $b: $main_tag を $sealed_tag に昇格"
       promoted=$((promoted + 1))
@@ -68,3 +85,4 @@ for b in "${builds[@]}"; do
   fi
 done
 log::info "promoted $promoted build(s)"
+((${#failed[@]} == 0)) || log::die "not promoted: ${failed[*]}"

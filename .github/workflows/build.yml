@@ -91,7 +91,9 @@ jobs:
         env:
           WANT: ${{ inputs.build }}
           CHANNEL: ${{ inputs.channel || 'main' }}
-          ONLY_CHANGED: ${{ github.event_name == 'schedule' }}
+          # Only this repository's own schedule: in a call, event_name is the
+          # caller's and channel is set.
+          ONLY_CHANGED: ${{ github.event_name == 'schedule' && !inputs.channel }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -132,7 +134,7 @@ jobs:
       BUILDER_SHA: ${{ needs.plan.outputs.builder_sha }}
       GH_TOKEN: ${{ github.token }}
       REPO_PUBLIC: ${{ github.event.repository.private == false }}
-      PUBLISH: ${{ github.event_name == 'schedule' || inputs.publish }}
+      PUBLISH: ${{ (github.event_name == 'schedule' && !inputs.channel) || inputs.publish }}
     steps:
       - name: Note the start time
         run: echo "JOB_START=$(date +%s)" >>"$GITHUB_ENV"
@@ -243,8 +245,10 @@ jobs:
           done
           echo "grew=$(( $(find dl -maxdepth 1 -type f | wc -l) > before ))" >>"$GITHUB_OUTPUT"
 
+      # The caches of a pull request can only be read by itself, and would push
+      # main's out of the repository's cache space.
       - name: Save sources
-        if: steps.download.outputs.grew == 1
+        if: env.PUBLISH == 'true' && steps.download.outputs.grew == 1
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: openwrt/dl
@@ -279,7 +283,7 @@ jobs:
         run: bash ../builder/scripts/build/make.sh
 
       - name: Save ccache
-        if: always() && steps.ccache.outcome == 'success'
+        if: always() && env.PUBLISH == 'true' && steps.ccache.outcome == 'success'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: openwrt/.ccache
@@ -337,10 +341,11 @@ jobs:
         if: env.PUBLISH == 'true'
         run: |
           set -euo pipefail
-          # main keeps the releases younger than the sealed lag too, so that
-          # there is always a candidate left to promote (DESIGN §3).
+          # main also keeps what is younger than twice the sealed lag, so that
+          # a candidate is still there when a promotion run is late or fails
+          # (DESIGN §3).
           if [[ "$CHANNEL" == main ]]; then
-            bash builder/scripts/build/prune.sh --retain-days 8 "$BUILD-$CHANNEL-" 3
+            bash builder/scripts/build/prune.sh --retain-days 14 "$BUILD-$CHANNEL-" 3
           else
             bash builder/scripts/build/prune.sh "$BUILD-$CHANNEL-" 3
           fi
