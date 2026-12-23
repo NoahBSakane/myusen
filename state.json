@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "checked_at": "2026-12-22T02:33:01Z",
-  "digest": "ef1378a2673fe7049e1a9e01ad0fa95c708864ef2d54edd608f15ad09d6bb396",
+  "checked_at": "2026-12-23T00:59:51Z",
+  "digest": "6f084691cf7eb9090562fdb7ed3b436e610d24f310f4aae6598f4550b85f922c",
   "snapshot": {
     "sources": {
       "JuliusBairaktaris/luci@luci-app-ppe-qos": {
@@ -15,27 +15,27 @@
         "archived": false
       },
       "JuliusBairaktaris/openwrt-ppe-nss@ppe-nss": {
-        "head": "276a87d5943f29b15802405b836eadd11101ab24",
+        "head": "6cf71e42660cc15245dc5f2353d8df33781b51ad",
         "full_name": "JuliusBairaktaris/openwrt-ppe-nss",
         "archived": false
       },
       "openwrt/luci@master": {
-        "head": "363c31d557c3503867f769f4b711115b7ca5ac38",
+        "head": "b014e845e02764842b309435002adaea60263940",
         "full_name": "openwrt/luci",
         "archived": false
       },
       "openwrt/openwrt@main": {
-        "head": "4c9b8b49c42ae9b2dcef17f2372be1cea24548ab",
+        "head": "dad8b7a1014e362f79dc80c8f76438d6b224a28b",
         "full_name": "openwrt/openwrt",
         "archived": false
       },
       "openwrt/packages@master": {
-        "head": "a5f51165695e871400e9c436d97facd8d19137a5",
+        "head": "dbd6a3adaf41ffd69cfb17f7427e10d5efd60e48",
         "full_name": "openwrt/packages",
         "archived": false
       },
       "openwrt/routing@master": {
-        "head": "ea8633da9c461a9bdc62a0323439d31180762e03",
+        "head": "e6ce3af430da766998bcc8c4f6126e2892f60743",
         "full_name": "openwrt/routing",
         "archived": false
       },
@@ -66,6 +66,9 @@
         }
       },
       "patch:wxr_1900dhp2-device": {
+        "patch": "applies"
+      },
+      "patch:wzr_1750dhp2-device": {
         "patch": "applies"
       }
     },
