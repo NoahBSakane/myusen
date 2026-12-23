@@ -452,15 +452,17 @@ chmod +x "$r/fakebin/gh"
 NOW=1800000000
 iso_of() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
 stamp_of() { date -u -d "@$1" +%Y%m%dT%H%M%SZ; }
-cand_rel() { # EPOCH RUN ASSETS_JSON
-  jq -cn --arg tag "b1-main-$(stamp_of "$1")-$2" --arg pub "$(iso_of "$1")" --argjson assets "$3" \
+cand_rel() { # EPOCH RUN ASSETS_JSON [BUILD]
+  jq -cn --arg tag "${4:-b1}-main-$(stamp_of "$1")-$2" --arg pub "$(iso_of "$1")" --argjson assets "$3" \
     '{draft:false,tag_name:$tag,published_at:$pub,assets:$assets}'; }
-cand_issue() { # EPOCH PR_OR_NULL LABELS_JSON USER_LOGIN
-  jq -cn --arg at "$(iso_of "$1")" --argjson pr "${2:-null}" --argjson labels "${3:-[]}" --arg user "${4:-someone}" \
-    '{created_at:$at, labels:$labels, user:{login:$user}} + (if $pr == null then {} else {pull_request:{}} end)'; }
+cand_issue() { # EPOCH PR_OR_NULL LABELS_JSON USER_LOGIN STATE NUMBER
+  jq -cn --arg at "$(iso_of "$1")" --argjson pr "${2:-null}" --argjson labels "${3:-[]}" \
+    --arg user "${4:-someone}" --arg state "${5:-open}" --argjson num "${6:-1}" \
+    '{number:$num, state:$state, created_at:$at, labels:$labels, user:{login:$user}} + (if $pr == null then {} else {pull_request:{}} end)'; }
 good_assets='[{"name":"freshness.json"},{"name":"image-report.json"},{"name":"sha256sums"},{"name":"build-inputs.json"}]'
 set_cand() { printf '[[%s]]\n' "$1" >"$r/api/releases-pages.json"; printf '[[%s]]\n' "${2:-}" >"$r/api/issues-pages.json"; }
 cand() { NOW_EPOCH=$NOW LAG_DAYS=7 PATH="$r/fakebin:$PATH" "$r/scripts/release/candidate.sh" o/r b1; }
+cand_b2() { NOW_EPOCH=$NOW LAG_DAYS=7 PATH="$r/fakebin:$PATH" "$r/scripts/release/candidate.sh" o/r b2; }
 set_cand ""
 out="$(cand)"
 if jq -e '.status == "none"' <<<"$out" >/dev/null; then ok "candidate: nothing old enough"; else ng "candidate: nothing old enough" "$out"; fi
@@ -472,36 +474,49 @@ out="$(cand)"
 if jq -e --arg t "b1-main-$(stamp_of $((NOW - 8 * 86400)))-20" --arg s "b1-sealed-$(stamp_of $((NOW - 8 * 86400)))-20" '.status == "promote" and .main_tag == $t and .sealed_tag == $s' <<<"$out" >/dev/null; then
   ok "candidate: promotes the newest main release that is 7 days old"
 else ng "candidate: promotes the newest main release that is 7 days old" "$out"; fi
-set_cand "$(cand_rel $((NOW - 8 * 86400)) 20 "$good_assets")" "$(cand_issue $((NOW - 2 * 86400)))"
+set_cand "$(cand_rel $((NOW - 8 * 86400)) 20 "$good_assets")" "$(cand_issue $((NOW - 2 * 86400)) null '[]' someone open 11)"
 out="$(cand)"
-if jq -e '.status == "blocked"' <<<"$out" >/dev/null; then ok "candidate: an Issue filed during the lag blocks"; else ng "candidate: an Issue filed during the lag blocks" "$out"; fi
-set_cand "$(cand_rel $((NOW - 8 * 86400)) 20 "$good_assets")" "$(cand_issue $((NOW - 9 * 86400)))"
+if jq -e '.status == "blocked" and (.reason | contains("open Issue #11"))' <<<"$out" >/dev/null; then ok "candidate: an open Issue filed during the lag blocks"; else ng "candidate: an open Issue filed during the lag blocks" "$out"; fi
+set_cand "$(cand_rel $((NOW - 8 * 86400)) 20 "$good_assets")" "$(cand_issue $((NOW - 20 * 86400)) null '[]' someone open 7)"
 out="$(cand)"
-if jq -e '.status == "promote"' <<<"$out" >/dev/null; then ok "candidate: an Issue older than the release does not block"; else ng "candidate: an Issue older than the release does not block" "$out"; fi
+if jq -e '.status == "blocked" and (.reason | contains("open Issue #7"))' <<<"$out" >/dev/null; then ok "candidate: an open Issue older than the candidate blocks"; else ng "candidate: an open Issue older than the candidate blocks" "$out"; fi
+set_cand "$(cand_rel $((NOW - 10 * 86400)) 19 "$good_assets"),$(cand_rel $((NOW - 8 * 86400)) 20 "$good_assets")" "$(cand_issue $((NOW - 9 * 86400)) null '[]' someone open 8)"
+out="$(cand)"
+if jq -e --arg t "b1-main-$(stamp_of $((NOW - 8 * 86400)))-20" '.status == "blocked" and .main_tag == $t and (.reason | contains("open Issue #8"))' <<<"$out" >/dev/null; then
+  ok "candidate: an open Issue blocks a release made after it too"
+else ng "candidate: an open Issue blocks a release made after it too" "$out"; fi
+set_cand "$(cand_rel $((NOW - 8 * 86400)) 20 "$good_assets"),$(cand_rel $((NOW - 8 * 86400)) 21 "$good_assets" b2)" "$(cand_issue $((NOW - 9 * 86400)) null '[]' someone open 9)"
+out="$(cand_b2)"
+if jq -e --arg t "b2-main-$(stamp_of $((NOW - 8 * 86400)))-21" '.status == "blocked" and .main_tag == $t and (.reason | contains("open Issue #9"))' <<<"$out" >/dev/null; then
+  ok "candidate: an open Issue blocks another build too"
+else ng "candidate: an open Issue blocks another build too" "$out"; fi
+set_cand "$(cand_rel $((NOW - 8 * 86400)) 20 "$good_assets")" "$(cand_issue $((NOW - 9 * 86400)) null '[]' someone closed 10)"
+out="$(cand)"
+if jq -e '.status == "promote"' <<<"$out" >/dev/null; then ok "candidate: closing an older Issue clears the block"; else ng "candidate: closing an older Issue clears the block" "$out"; fi
+set_cand "$(cand_rel $((NOW - 8 * 86400)) 20 "$good_assets")" "$(cand_issue $((NOW - 9 * 86400)) null '[{"name":"enhancement"}]' someone open 12)"
+out="$(cand)"
+if jq -e '.status == "promote"' <<<"$out" >/dev/null; then ok "candidate: an open enhancement Issue does not block"; else ng "candidate: an open enhancement Issue does not block" "$out"; fi
+set_cand "$(cand_rel $((NOW - 8 * 86400)) 20 "$good_assets")" "$(cand_issue $((NOW - 9 * 86400)) null '[{"name":"question"}]' someone open 13)"
+out="$(cand)"
+if jq -e '.status == "promote"' <<<"$out" >/dev/null; then ok "candidate: an open question Issue does not block"; else ng "candidate: an open question Issue does not block" "$out"; fi
 set_cand "$(cand_rel $((NOW - 8 * 86400)) 20 "$good_assets")" "$(cand_issue $((NOW - 2 * 86400)) 1)"
 out="$(cand)"
 if jq -e '.status == "promote"' <<<"$out" >/dev/null; then ok "candidate: a pull request does not count"; else ng "candidate: a pull request does not count" "$out"; fi
-set_cand "$(cand_rel $((NOW - 8 * 86400)) 20 "$good_assets")" "$(cand_issue $((NOW - 2 * 86400)) null '[{"name":"enhancement"}]')"
+set_cand "$(cand_rel $((NOW - 8 * 86400)) 20 "$good_assets")" "$(cand_issue $((NOW - 2 * 86400)) null '[{"name":"bug"}]' someone open 14)"
 out="$(cand)"
-if jq -e '.status == "promote"' <<<"$out" >/dev/null; then ok "candidate: an enhancement Issue does not block"; else ng "candidate: an enhancement Issue does not block" "$out"; fi
-set_cand "$(cand_rel $((NOW - 8 * 86400)) 20 "$good_assets")" "$(cand_issue $((NOW - 2 * 86400)) null '[{"name":"question"}]')"
-out="$(cand)"
-if jq -e '.status == "promote"' <<<"$out" >/dev/null; then ok "candidate: a question Issue does not block"; else ng "candidate: a question Issue does not block" "$out"; fi
-set_cand "$(cand_rel $((NOW - 8 * 86400)) 20 "$good_assets")" "$(cand_issue $((NOW - 2 * 86400)) null '[{"name":"bug"}]')"
-out="$(cand)"
-if jq -e '.status == "blocked"' <<<"$out" >/dev/null; then ok "candidate: a labeled Issue still blocks"; else ng "candidate: a labeled Issue still blocks" "$out"; fi
-set_cand "$(cand_rel $((NOW - 8 * 86400)) 20 "$good_assets")" "$(cand_issue $((NOW - 2 * 86400)) null '[]' 'github-actions[bot]')"
+if jq -e '.status == "blocked" and (.reason | contains("open Issue #14"))' <<<"$out" >/dev/null; then ok "candidate: a labeled Issue still blocks"; else ng "candidate: a labeled Issue still blocks" "$out"; fi
+set_cand "$(cand_rel $((NOW - 8 * 86400)) 20 "$good_assets")" "$(cand_issue $((NOW - 2 * 86400)) null '[]' 'github-actions[bot]' open 15)"
 out="$(cand)"
 if jq -e '.status == "promote"' <<<"$out" >/dev/null; then ok "candidate: an Issue opened by the watch does not block"; else ng "candidate: an Issue opened by the watch does not block" "$out"; fi
-set_cand "$(cand_rel $((NOW - 8 * 86400)) 20 "$good_assets")" "$(cand_issue $((NOW - 2 * 86400)) | jq -c '. + {state: "closed"}')"
+set_cand "$(cand_rel $((NOW - 8 * 86400)) 20 "$good_assets")" "$(cand_issue $((NOW - 2 * 86400)) null '[]' someone closed 16)"
 out="$(cand)"
-if jq -e '.status == "blocked"' <<<"$out" >/dev/null; then ok "candidate: an Issue closed since still blocks that release"; else ng "candidate: an Issue closed since still blocks that release" "$out"; fi
+if jq -e '.status == "blocked" and (.reason | contains("after this main release (#16)"))' <<<"$out" >/dev/null; then ok "candidate: an Issue closed since still blocks that release"; else ng "candidate: an Issue closed since still blocks that release" "$out"; fi
 printf '[[%s],[%s]]\n' "$(cand_rel $((NOW - 3 * 86400)) 21 "$good_assets")" "$(cand_rel $((NOW - 8 * 86400)) 20 "$good_assets")" >"$r/api/releases-pages.json"
-printf '[[],[%s]]\n' "$(cand_issue $((NOW - 2 * 86400)))" >"$r/api/issues-pages.json"
+printf '[[],[%s]]\n' "$(cand_issue $((NOW - 2 * 86400)) null '[]' someone open 17)" >"$r/api/issues-pages.json"
 out="$(cand)"
-if jq -e '.status == "blocked"' <<<"$out" >/dev/null; then ok "candidate: reads every page of releases and Issues"; else ng "candidate: reads every page of releases and Issues" "$out"; fi
-# A bug between the two releases blocks the older but not the newer.
-set_cand "$(cand_rel $((NOW - 10 * 86400)) 19 "$good_assets"),$(cand_rel $((NOW - 8 * 86400)) 20 "$good_assets")" "$(cand_issue $((NOW - 9 * 86400)))"
+if jq -e '.status == "blocked" and (.reason | contains("open Issue #17"))' <<<"$out" >/dev/null; then ok "candidate: reads every page of releases and Issues"; else ng "candidate: reads every page of releases and Issues" "$out"; fi
+# A closed bug between the two releases blocks the older but not the newer.
+set_cand "$(cand_rel $((NOW - 10 * 86400)) 19 "$good_assets"),$(cand_rel $((NOW - 8 * 86400)) 20 "$good_assets")" "$(cand_issue $((NOW - 9 * 86400)) null '[]' someone closed 18)"
 out="$(cand)"
 if jq -e --arg t "b1-main-$(stamp_of $((NOW - 8 * 86400)))-20" '.status == "promote" and .main_tag == $t' <<<"$out" >/dev/null; then
   ok "candidate: a main release made after the bug passes"

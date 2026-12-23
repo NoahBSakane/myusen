@@ -3,10 +3,12 @@
 # Prints one JSON object:
 #   {build, status: promote|blocked|done|none, main_tag?, sealed_tag?, ...}
 #   promote  the newest main release that is at least LAG_DAYS old and has
-#            had no Issue filed since it was published (pull requests, Issues
-#            opened by the watch, and Issues labeled enhancement or question
-#            are not counted; open or closed makes no difference)
-#   blocked  that release has an Issue filed since it was published
+#            had no Issue filed since it was published, while no Issue is
+#            open (pull requests, Issues opened by the watch, and Issues
+#            labeled enhancement or question are not counted)
+#   blocked  an Issue is open (every build is blocked, including releases made
+#            after the Issue), or that release has an Issue filed since it was
+#            published (open or closed)
 #   done     that release was already promoted (its sealed tag exists)
 #   none     no main release is old enough yet (or one is missing assets,
 #            including build-inputs.json from the automated builds)
@@ -36,7 +38,9 @@ trap 'rm -rf "$work"' EXIT
 gh api --paginate --slurp "repos/$repo/releases?per_page=100" >"$work/rel-pages.json"
 jq 'add // []' "$work/rel-pages.json" >"$work/releases.json"
 # Any Issue filed by anyone counts, except pull requests, the watch's own
-# Issues, and Issues labeled enhancement or question.
+# Issues, and Issues labeled enhancement or question. The state is kept: an
+# open Issue blocks every build, and a closed Issue filed after a release
+# still blocks that release.
 gh api --paginate --slurp "repos/$repo/issues?state=all&per_page=100" >"$work/issue-pages.json"
 jq '[.[][]]
   | map(select(
@@ -46,7 +50,7 @@ jq '[.[][]]
   "$work/issue-pages.json" >"$work/issues.json"
 
 jq -c --arg b "$build" --argjson now "$now" --argjson lag_days "$lag_days" --slurpfile issues "$work/issues.json" --slurpfile rels "$work/releases.json" '
-  ([$issues[0][] | .created_at | fromdateiso8601] | max // 0) as $last_issue
+  ([$issues[0][] | select(.state == "open")] | sort_by(.created_at, .number) | last) as $open
   | [$rels[0][]
      | select(.draft | not)
      | select(.tag_name | startswith($b + "-main-"))
@@ -63,12 +67,23 @@ jq -c --arg b "$build" --argjson now "$now" --argjson lag_days "$lag_days" --slu
       | ($b + "-sealed-" + ($c.tag_name | ltrimstr($b + "-main-"))) as $sealed
       | if ($rels[0] | any(.tag_name == $sealed)) then
           {build: $b, status: "done", main_tag: $c.tag_name, sealed_tag: $sealed}
-        elif $last_issue >= ($c.published_at | fromdateiso8601) then
+        elif $open != null then
           {build: $b, status: "blocked", main_tag: $c.tag_name, sealed_tag: $sealed,
-           published_at: $c.published_at, reason: "an Issue was filed after this main release"}
+           published_at: $c.published_at,
+           reason: ("open Issue #" + ($open.number | tostring) + " blocks promotion")}
         else
-          {build: $b, status: "promote", main_tag: $c.tag_name, sealed_tag: $sealed,
-           published_at: $c.published_at, assets: ($c.assets | length)}
+          ([$issues[0][]
+            | select(.state == "closed")
+            | select((.created_at | fromdateiso8601) >= ($c.published_at | fromdateiso8601))]
+           | sort_by(.created_at, .number) | last) as $late
+          | if $late != null then
+              {build: $b, status: "blocked", main_tag: $c.tag_name, sealed_tag: $sealed,
+               published_at: $c.published_at,
+               reason: ("an Issue was filed after this main release (#" + ($late.number | tostring) + ")")}
+            else
+              {build: $b, status: "promote", main_tag: $c.tag_name, sealed_tag: $sealed,
+               published_at: $c.published_at, assets: ($c.assets | length)}
+            end
         end
     end
 ' "$work/releases.json" >"$work/out.json"

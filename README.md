@@ -59,7 +59,7 @@ scripts/check/image.sh buffalo_wxr-5950ax12-router /path/to/openwrt
 | main | このリポジトリの pre-release | 3 世代 + 14 日未満のもの |
 | lab(試験中) | https://github.com/NoahBSakane/umusen の Releases | 3 |
 
-`Sealed` ワークフローが毎日 03:30 JST に、各ビルドの main リリースのうち添付に `build-inputs.json` があり、公開から 7 日以上たち、公開後に Issue が立っていない最新のものを選び、成果物をそのまま(再ビルドせず)sealed リリースにコピーする。Issue は開閉を問わず、PR、見張りが立てた Issue(`github-actions[bot]`)、`enhancement` または `question` ラベルの付いた Issue は数えない。タグは元の `<build>-main-<stamp>-<runid>` の `main` を `sealed` に替えたもので、同じ日の実行を繰り返しても二重に作らない。1 つのビルドが昇格できなくても、ほかのビルドは進む。main が 3 世代を超えて残ることがあるのは、昇格する前に候補が消えないようにするため。実機の検証結果は記録の形式が決まるまで自動判定に入れていない。
+`Sealed` ワークフローが毎日 03:30 JST に、各ビルドの main リリースのうち添付に `build-inputs.json` があり、公開から 7 日以上たち、公開後に Issue が立っていない最新のものを選び、成果物をそのまま(再ビルドせず)sealed リリースにコピーする。開いたままの Issue がある間は、その Issue より後に出た版も含めて、どのビルドも昇格を止める。公開後に立った Issue は、閉じていてもそのリリースの昇格を止める。PR、見張りが立てた Issue(`github-actions[bot]`)、`enhancement` または `question` ラベルの付いた Issue は数えない。タグは元の `<build>-main-<stamp>-<runid>` の `main` を `sealed` に替えたもので、同じ日の実行を繰り返しても二重に作らない。1 つのビルドが昇格できなくても、ほかのビルドは進む。main が 3 世代を超えて残ることがあるのは、昇格する前に候補が消えないようにするため。実機の検証結果は記録の形式が決まるまで自動判定に入れていない。
 
 `Pages` ワークフローが、両方の Releases から一覧ページと kmod フィードを組み立てて GitHub Pages に出す。動くのは `Build` と `Sealed` の後と、毎日 1 回(どれも、変化が無ければ何もしない)。Pages は 1 GB までなので、フィードは各チャンネルの最新の版から順に、入る分だけ載せる。載らない分は Releases の `kmod-feed.tar.zst` にある。
 

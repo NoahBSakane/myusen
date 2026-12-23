@@ -55,7 +55,7 @@ sealed への昇格は Actions が自動で行う(承認なし)。条件:
 
 - main でのビルドが成功している。
 - 添付に `build-inputs.json` がある main リリースだけを候補にする。
-- 7 日のラグの間に Issue が立っていない(立ったら止める)。開閉は問わず、PR、見張りが立てた Issue(`github-actions[bot]`)、`enhancement`・`question` ラベル付きの Issue は数えない。
+- 開いたままの Issue がない(あれば、その Issue より後に出た版も含めて全ビルドの昇格を止める)。公開後に立った Issue は、閉じていてもそのリリースの昇格を止める。PR、見張りが立てた Issue(`github-actions[bot]`)、`enhancement`・`question` ラベル付きの Issue は数えない。
 - ラグ中に次の main が出たら、ラグを満たした中で一番新しい版を上げる。
 - 実機の検証結果が届いていれば、それも条件にする(届かなくても止めない)。
 
