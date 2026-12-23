@@ -4,7 +4,9 @@ name: Pages
 # sealed, main and lab image of every build, and the kmod feeds. It is made
 # anew from the releases of this repository and of umusen, so nothing is kept
 # in git. The daily run is there for umusen, whose builds cannot start a
-# workflow here; it deploys only when the releases have changed.
+# workflow here. That run and the ones after Build and Sealed, which also end
+# on days with nothing to do, deploy only when the releases or the scripts of
+# the page have changed.
 on:
   workflow_run:
     workflows: [Build, Sealed]
@@ -59,24 +61,28 @@ jobs:
         run: |
           set -euo pipefail
           assemble=true deploy=true
+          inputs="$(cat index.json scripts/pages/* | sha256sum | cut -d' ' -f1)"
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             deploy=false
           elif [[ "$(gh api "repos/$GITHUB_REPOSITORY" --jq .has_pages)" != true ]]; then
             echo "::notice::GitHub Pages is not enabled for this repository; the site is only assembled"
             deploy=false
-          elif [[ "$GITHUB_EVENT_NAME" == schedule ]] &&
-            curl -fsSL "$SITE_URL/index.json?v=$GITHUB_RUN_ID" -o live.json && cmp -s live.json index.json; then
+          elif [[ "$GITHUB_EVENT_NAME" == schedule || "$GITHUB_EVENT_NAME" == workflow_run ]] &&
+            [[ "$(curl -fsSL "$SITE_URL/inputs.sha256?v=$GITHUB_RUN_ID" || true)" == "$inputs" ]]; then
             echo "nothing has changed since the last deployment"
             assemble=false deploy=false
           fi
-          printf 'assemble=%s\ndeploy=%s\n' "$assemble" "$deploy" >>"$GITHUB_OUTPUT"
+          printf 'assemble=%s\ndeploy=%s\ninputs=%s\n' "$assemble" "$deploy" "$inputs" >>"$GITHUB_OUTPUT"
 
       - name: Assemble
         id: assemble
         if: steps.decide.outputs.assemble == 'true'
+        env:
+          INPUTS: ${{ steps.decide.outputs.inputs }}
         run: |
           set -euo pipefail
           scripts/pages/site.sh index.json site "$SITE_URL"
+          printf '%s\n' "$INPUTS" >site/inputs.sha256
           echo "sums=$(sha256sum site/sha256sums | cut -d' ' -f1)" >>"$GITHUB_OUTPUT"
 
       - name: Upload the site
