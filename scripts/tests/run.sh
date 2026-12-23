@@ -444,7 +444,7 @@ while [[ \$# -gt 0 ]]; do
 done
 case "\$path" in
   "repos/o/r/releases?per_page=100") cat "$r/api/releases-pages.json" ;;
-  "repos/o/r/issues?state=all&labels=bug&per_page=100") cat "$r/api/issues-pages.json" ;;
+  "repos/o/r/issues?state=all&per_page=100") cat "$r/api/issues-pages.json" ;;
   *) echo "fake gh: no fixture for \$path" >&2; exit 1 ;;
 esac
 GH
@@ -455,8 +455,10 @@ stamp_of() { date -u -d "@$1" +%Y%m%dT%H%M%SZ; }
 cand_rel() { # EPOCH RUN ASSETS_JSON
   jq -cn --arg tag "b1-main-$(stamp_of "$1")-$2" --arg pub "$(iso_of "$1")" --argjson assets "$3" \
     '{draft:false,tag_name:$tag,published_at:$pub,assets:$assets}'; }
-cand_issue() { jq -cn --arg at "$(iso_of "$1")" --argjson pr "${2:-null}" '{created_at:$at} + (if $pr == null then {} else {pull_request:{}} end)'; }
-good_assets='[{"name":"freshness.json"},{"name":"image-report.json"},{"name":"sha256sums"}]'
+cand_issue() { # EPOCH PR_OR_NULL LABELS_JSON USER_LOGIN
+  jq -cn --arg at "$(iso_of "$1")" --argjson pr "${2:-null}" --argjson labels "${3:-[]}" --arg user "${4:-someone}" \
+    '{created_at:$at, labels:$labels, user:{login:$user}} + (if $pr == null then {} else {pull_request:{}} end)'; }
+good_assets='[{"name":"freshness.json"},{"name":"image-report.json"},{"name":"sha256sums"},{"name":"build-inputs.json"}]'
 set_cand() { printf '[[%s]]\n' "$1" >"$r/api/releases-pages.json"; printf '[[%s]]\n' "${2:-}" >"$r/api/issues-pages.json"; }
 cand() { NOW_EPOCH=$NOW LAG_DAYS=7 PATH="$r/fakebin:$PATH" "$r/scripts/release/candidate.sh" o/r b1; }
 set_cand ""
@@ -472,16 +474,28 @@ if jq -e --arg t "b1-main-$(stamp_of $((NOW - 8 * 86400)))-20" --arg s "b1-seale
 else ng "candidate: promotes the newest main release that is 7 days old" "$out"; fi
 set_cand "$(cand_rel $((NOW - 8 * 86400)) 20 "$good_assets")" "$(cand_issue $((NOW - 2 * 86400)))"
 out="$(cand)"
-if jq -e '.status == "blocked"' <<<"$out" >/dev/null; then ok "candidate: a bug Issue filed during the lag blocks"; else ng "candidate: a bug Issue filed during the lag blocks" "$out"; fi
+if jq -e '.status == "blocked"' <<<"$out" >/dev/null; then ok "candidate: an Issue filed during the lag blocks"; else ng "candidate: an Issue filed during the lag blocks" "$out"; fi
 set_cand "$(cand_rel $((NOW - 8 * 86400)) 20 "$good_assets")" "$(cand_issue $((NOW - 9 * 86400)))"
 out="$(cand)"
-if jq -e '.status == "promote"' <<<"$out" >/dev/null; then ok "candidate: a bug Issue older than the release does not block"; else ng "candidate: a bug Issue older than the release does not block" "$out"; fi
+if jq -e '.status == "promote"' <<<"$out" >/dev/null; then ok "candidate: an Issue older than the release does not block"; else ng "candidate: an Issue older than the release does not block" "$out"; fi
 set_cand "$(cand_rel $((NOW - 8 * 86400)) 20 "$good_assets")" "$(cand_issue $((NOW - 2 * 86400)) 1)"
 out="$(cand)"
-if jq -e '.status == "promote"' <<<"$out" >/dev/null; then ok "candidate: a pull request labeled bug does not count"; else ng "candidate: a pull request labeled bug does not count" "$out"; fi
+if jq -e '.status == "promote"' <<<"$out" >/dev/null; then ok "candidate: a pull request does not count"; else ng "candidate: a pull request does not count" "$out"; fi
+set_cand "$(cand_rel $((NOW - 8 * 86400)) 20 "$good_assets")" "$(cand_issue $((NOW - 2 * 86400)) null '[{"name":"enhancement"}]')"
+out="$(cand)"
+if jq -e '.status == "promote"' <<<"$out" >/dev/null; then ok "candidate: an enhancement Issue does not block"; else ng "candidate: an enhancement Issue does not block" "$out"; fi
+set_cand "$(cand_rel $((NOW - 8 * 86400)) 20 "$good_assets")" "$(cand_issue $((NOW - 2 * 86400)) null '[{"name":"question"}]')"
+out="$(cand)"
+if jq -e '.status == "promote"' <<<"$out" >/dev/null; then ok "candidate: a question Issue does not block"; else ng "candidate: a question Issue does not block" "$out"; fi
+set_cand "$(cand_rel $((NOW - 8 * 86400)) 20 "$good_assets")" "$(cand_issue $((NOW - 2 * 86400)) null '[{"name":"bug"}]')"
+out="$(cand)"
+if jq -e '.status == "blocked"' <<<"$out" >/dev/null; then ok "candidate: a labeled Issue still blocks"; else ng "candidate: a labeled Issue still blocks" "$out"; fi
+set_cand "$(cand_rel $((NOW - 8 * 86400)) 20 "$good_assets")" "$(cand_issue $((NOW - 2 * 86400)) null '[]' 'github-actions[bot]')"
+out="$(cand)"
+if jq -e '.status == "promote"' <<<"$out" >/dev/null; then ok "candidate: an Issue opened by the watch does not block"; else ng "candidate: an Issue opened by the watch does not block" "$out"; fi
 set_cand "$(cand_rel $((NOW - 8 * 86400)) 20 "$good_assets")" "$(cand_issue $((NOW - 2 * 86400)) | jq -c '. + {state: "closed"}')"
 out="$(cand)"
-if jq -e '.status == "blocked"' <<<"$out" >/dev/null; then ok "candidate: a bug Issue closed since still blocks that release"; else ng "candidate: a bug Issue closed since still blocks that release" "$out"; fi
+if jq -e '.status == "blocked"' <<<"$out" >/dev/null; then ok "candidate: an Issue closed since still blocks that release"; else ng "candidate: an Issue closed since still blocks that release" "$out"; fi
 printf '[[%s],[%s]]\n' "$(cand_rel $((NOW - 3 * 86400)) 21 "$good_assets")" "$(cand_rel $((NOW - 8 * 86400)) 20 "$good_assets")" >"$r/api/releases-pages.json"
 printf '[[],[%s]]\n' "$(cand_issue $((NOW - 2 * 86400)))" >"$r/api/issues-pages.json"
 out="$(cand)"
@@ -500,6 +514,11 @@ out="$(cand)"
 if jq -e --arg t "b1-main-$(stamp_of $((NOW - 10 * 86400)))-17" '.status == "promote" and .main_tag == $t' <<<"$out" >/dev/null; then
   ok "candidate: a release without its checksums is skipped"
 else ng "candidate: a release without its checksums is skipped" "$out"; fi
+set_cand "$(cand_rel $((NOW - 9 * 86400)) 18 '[{"name":"freshness.json"},{"name":"image-report.json"},{"name":"sha256sums"}]'),$(cand_rel $((NOW - 10 * 86400)) 17 "$good_assets")" ""
+out="$(cand)"
+if jq -e --arg t "b1-main-$(stamp_of $((NOW - 10 * 86400)))-17" '.status == "promote" and .main_tag == $t' <<<"$out" >/dev/null; then
+  ok "candidate: a release without build-inputs.json is skipped"
+else ng "candidate: a release without build-inputs.json is skipped" "$out"; fi
 rm -rf "$r"
 
 # --- promote (copy main assets to sealed) ---------------------------------
@@ -515,7 +534,7 @@ printf 'image\n' >"$r/fx/assets-$main_tag/image.bin"
 printf '{"within_limit":true}\n' >"$r/fx/assets-$main_tag/image-report.json"
 printf '{"versions":{"kernel":"1"}}\n' >"$r/fx/assets-$main_tag/freshness.json"
 (cd "$r/fx/assets-$main_tag" && sha256sum image.bin image-report.json freshness.json >sha256sums)
-jq -n --arg tag "$main_tag" '{draft:false,tag_name:$tag,published_at:"2026-01-01T00:00:00Z",assets:[{name:"freshness.json"},{name:"image-report.json"},{name:"sha256sums"}]}' >"$r/fx/rel.json"
+jq -n --arg tag "$main_tag" '{draft:false,tag_name:$tag,published_at:"2026-01-01T00:00:00Z",assets:[{name:"freshness.json"},{name:"image-report.json"},{name:"sha256sums"},{name:"build-inputs.json"}]}' >"$r/fx/rel.json"
 jq -n --arg tag "$main_tag" '{body:"## b1(main)\n\n- kernel 1\n",target_commitish:"targetsha"}' >"$r/fx/release-$main_tag.json"
 cat >"$r/fakebin/gh" <<GH
 #!/usr/bin/env bash
@@ -534,7 +553,7 @@ case "\$cmd" in
     case "\$path" in
       "repos/o/r/releases?per_page=100")
         if [[ -n "\$jqx" ]]; then jq -r "\$jqx" <<<"\$(jq -c '.[0]' "$r/fx/releases-pages.json")"; else cat "$r/fx/releases-pages.json"; fi ;;
-      "repos/o/r/issues?state=all&labels=bug&per_page=100") printf '[[]]\n' ;;
+      "repos/o/r/issues?state=all&per_page=100") printf '[[]]\n' ;;
       repos/o/r/releases/tags/*) cat "$r/fx/release-\${path##*/}.json" ;;
       *) echo "fake gh api: \$path" >&2; exit 1 ;;
     esac ;;
@@ -724,6 +743,117 @@ else ok "pages: verify rejects a changed feed"; fi
 printf 'x' >>"$r/as/kmod-feed.tar.zst"
 if "$r/scripts/pages/site.sh" "$r/index.json" "$r/site2" https://s/x >/dev/null 2>&1; then ng "pages: a feed with another hash stops"
 else ok "pages: a feed with another hash stops"; fi
+rm -rf "$r"
+
+# --- update-pins (watch opens a PR for upstream pin updates) --------------
+r="$(fixture)"
+SHA_C=3333333333333333333333333333333333333333
+SHA_D=4444444444444444444444444444444444444444
+SHA_E=5555555555555555555555555555555555555555
+mkdir -p "$r/fakebin" "$r/fx" "$r/builds/b2"
+printf '{"feeds":[{"name":"f1","repo":"https://github.com/o/f1.git","ref":"m","sha":"%s"}]}\n' "$SHA_A" >"$r/builds/_shared/feeds.json"
+printf '{"tree":{"name":"t1","repo":"https://github.com/o/t1.git","ref":"m","sha":"%s"},"shared":["_shared/feeds.json"],"feeds":[{"name":"f2","repo":"https://github.com/o/f2.git","ref":"m","sha":"%s"}]}\n' "$SHA_A" "$SHA_B" >"$r/builds/b1/pins-main.json"
+printf 'DEVICE=dev\nFEATURES=a\n' >"$r/builds/b2/build.conf"
+printf '{"tree":{"name":"t1","repo":"https://github.com/o/t1.git","ref":"m","sha":"%s"},"shared":["_shared/feeds.json"],"feeds":[{"name":"f1","repo":"https://github.com/fork/f1.git","ref":"x","sha":"%s"},{"name":"f3","repo":"https://github.com/o/f3.git","ref":"m","sha":"%s"}]}\n' "$SHA_A" "$SHA_B" "$SHA_B" >"$r/builds/b2/pins-main.json"
+printf '[[ ]]\n' >"$r/fx/pulls-pages.json"
+printf '42\n' >"$r/fx/new-pr-number"
+tip() { printf '%s\n' "$3" >"$r/fx/tip-$1-$2.sha"; }
+tip o_t1 m "$SHA_C"
+tip o_f1 m "$SHA_D"
+tip o_f2 m "$SHA_E"
+tip fork_f1 x "$SHA_E"
+tip o_f3 m "$SHA_B"
+cat >"$r/fakebin/gh" <<GH
+#!/usr/bin/env bash
+[[ "\$1" == api ]] && shift
+path="" jqx="" input=""
+while [[ \$# -gt 0 ]]; do
+  case "\$1" in
+    --paginate|--slurp) shift ;;
+    --jq) jqx="\$2"; shift 2 ;;
+    --input) input="\$2"; shift 2 ;;
+    -X|-H) shift 2 ;;
+    *) path="\$1"; shift ;;
+  esac
+done
+case "\$path" in
+  "repos/o/r/pulls?state=open&per_page=100") cat "$r/fx/pulls-pages.json" ;;
+  "repos/o/r/pulls")
+    [[ -n "\$input" ]] || { echo "fake gh: no input for pull request" >&2; exit 1; }
+    cat >"$r/fx/pr-request.json"
+    if [[ -n "\$jqx" ]]; then jq -r "\$jqx" <<<"{\"number\": \$(cat "$r/fx/new-pr-number")}"; else printf '{"number": %s}\n' "\$(cat "$r/fx/new-pr-number")"; fi ;;
+  repos/*/commits/*)
+    rest="\${path#repos/}"; slug="\${rest%/commits/*}"; ref="\${rest##*/commits/}"
+    f="$r/fx/tip-\$(tr '/' '_' <<<"\$slug")-\$(tr '/' '_' <<<"\$ref").sha"
+    [[ -f "\$f" ]] || { echo "fake gh: no tip for \$path" >&2; exit 1; }
+    if [[ -n "\$jqx" ]]; then jq -r "\$jqx" <<<"{\"sha\": \"\$(cat "\$f")\"}"; else printf '{"sha": "%s"}\n' "\$(cat "\$f")"; fi ;;
+  *) echo "fake gh: \$path" >&2; exit 1 ;;
+esac
+GH
+chmod +x "$r/fakebin/gh"
+git -C "$r" init -q -b main
+git -C "$r" config user.email t@example.com
+git -C "$r" config user.name t
+git -C "$r" add -A
+git -C "$r" commit -qm base
+git init -q --bare "$r/remote.git"
+git -C "$r" remote add origin "$r/remote.git"
+git -C "$r" push -q -u origin main
+pins_run() {
+  COMMIT_NAME="Test Committer" COMMIT_EMAIL="test@example.com" GITHUB_REPOSITORY=o/r \
+    PATH="$r/fakebin:$PATH" "$r/scripts/watch/update-pins.sh" 2>"$r/err"
+}
+if out="$(pins_run)" && [[ "$out" == "pr=42" ]] \
+   && jq -e '.head == "watch/pins" and .base == "main" and (.draft // false) == false
+              and (.body | contains("builds/_shared/feeds.json"))' "$r/fx/pr-request.json" >/dev/null \
+   && jq -e --arg d "$SHA_D" '.feeds[0].sha == $d' "$r/builds/_shared/feeds.json" >/dev/null \
+   && jq -e --arg c "$SHA_C" --arg e "$SHA_E" '.tree.sha == $c and .feeds[0].sha == $e' "$r/builds/b1/pins-main.json" >/dev/null \
+   && jq -e --arg c "$SHA_C" --arg e "$SHA_E" --arg b "$SHA_B" '
+        .tree.sha == $c and (.feeds[] | select(.name == "f1") | .sha) == $e
+        and (.feeds[] | select(.name == "f3") | .sha) == $b' "$r/builds/b2/pins-main.json" >/dev/null \
+   && [[ "$(git -C "$r" log -1 --format='%an|%ae|%cn|%ce' watch/pins)" == "Test Committer|test@example.com|Test Committer|test@example.com" ]] \
+   && [[ "$(git -C "$r" diff --name-only main..watch/pins | tr '\n' ' ')" == "builds/_shared/feeds.json builds/b1/pins-main.json builds/b2/pins-main.json " ]] \
+   && git -C "$r" merge-base --is-ancestor main watch/pins \
+   && git -C "$r" ls-remote --exit-code --heads origin watch/pins >/dev/null; then
+  ok "update-pins: updates build pins and shared feeds, keeps overrides, opens one PR from main"
+else ng "update-pins: updates build pins and shared feeds, keeps overrides, opens one PR from main" "$out $(cat "$r/err")"; fi
+if jq -e --arg d "$SHA_D" --arg e "$SHA_E" '
+    (.feeds[] | select(.name == "f1") | .sha) == $d
+    and (.feeds[] | select(.name == "f2") | .sha) == $e' <<<"$("$r/scripts/build/pins.sh" b1)" >/dev/null; then
+  ok "update-pins: the resolved pins of the build see the updated shared feed"
+else ng "update-pins: the resolved pins of the build see the updated shared feed" "$("$r/scripts/build/pins.sh" b1 2>&1)"; fi
+printf '[[{"number":77,"head":{"ref":"watch/pins","repo":{"full_name":"o/r"}}}]]\n' >"$r/fx/pulls-pages.json"
+rm -f "$r/fx/pr-request.json"
+before="$(git -C "$r" rev-parse watch/pins)"
+if out="$(pins_run)" && [[ "$out" == "pr=" && ! -e "$r/fx/pr-request.json" && "$(git -C "$r" rev-parse watch/pins)" == "$before" ]]; then
+  ok "update-pins: an open PR from the update branch is not duplicated"
+else ng "update-pins: an open PR from the update branch is not duplicated" "$out $(cat "$r/err")"; fi
+git -C "$r" checkout -q watch/pins
+git -C "$r" commit -q --allow-empty -m extra
+extra="$(git -C "$r" rev-parse HEAD)"
+git -C "$r" push -q origin watch/pins
+git -C "$r" checkout -q main
+printf '[[ ]]\n' >"$r/fx/pulls-pages.json"
+rm -f "$r/fx/pr-request.json"
+if out="$(pins_run)" && [[ "$out" == "pr=42" ]] && ! git -C "$r" merge-base --is-ancestor "$extra" watch/pins \
+   && [[ "$(git -C "$r" rev-list --count main..watch/pins)" == 1 ]] \
+   && [[ "$(git -C "$r" log -1 --format=%s watch/pins)" == "Update the main pins to the upstream tips" ]]; then
+  ok "update-pins: a leftover branch without an open PR is replaced from main"
+else ng "update-pins: a leftover branch without an open PR is replaced from main" "$out $(cat "$r/err")"; fi
+git -C "$r" checkout -q main
+tip o_t1 m "$SHA_A"
+tip o_f1 m "$SHA_A"
+tip o_f2 m "$SHA_B"
+tip fork_f1 x "$SHA_B"
+tip o_f3 m "$SHA_B"
+printf '[[ ]]\n' >"$r/fx/pulls-pages.json"
+rm -f "$r/fx/pr-request.json"
+before_remote="$(git -C "$r" ls-remote origin refs/heads/watch/pins)"
+if out="$(pins_run)" && [[ "$out" == "pr=" && ! -e "$r/fx/pr-request.json" \
+   && "$(git -C "$r" rev-parse HEAD)" == "$(git -C "$r" rev-parse main)" \
+   && "$(git -C "$r" ls-remote origin refs/heads/watch/pins)" == "$before_remote" ]]; then
+  ok "update-pins: nothing changes and no PR is opened when the pins are at the tips"
+else ng "update-pins: nothing changes and no PR is opened when the pins are at the tips" "$out $(cat "$r/err")"; fi
 rm -rf "$r"
 
 # --- the real builds compose ------------------------------------------

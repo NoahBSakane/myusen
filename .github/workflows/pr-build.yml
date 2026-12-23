@@ -8,44 +8,96 @@
 # changes on a branch.
 # Only same-repository, non-draft pull requests: the signing secret must
 # never reach a fork.
+# A pull request made with GITHUB_TOKEN (the watch's pin updates) starts no
+# pull_request workflow, so the same run can be started by workflow_dispatch
+# with the pull request number. It checks the pull request through the API,
+# runs Checks on the same commit, and checks out, builds and merges that
+# commit only.
 name: PR Build
 
 on:
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: pull request number to build, check and merge
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: pr-build-${{ github.event.pull_request.number }}
+  group: pr-build-${{ github.event.pull_request.number || inputs.pr }}
   cancel-in-progress: true
 
 jobs:
   decide:
     name: Decide the builds
-    if: github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name == 'workflow_dispatch' || (github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-26.04
     timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       builds: ${{ steps.affected.outputs.builds }}
       any: ${{ steps.affected.outputs.any }}
       by_hand: ${{ steps.affected.outputs.by_hand }}
+      pr: ${{ steps.pr.outputs.number }}
+      head: ${{ steps.pr.outputs.head }}
+      head_ref: ${{ steps.pr.outputs.head_ref }}
     steps:
+      - name: Resolve the pull request
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          INPUT_PR: ${{ inputs.pr }}
+          EVENT_PR: ${{ github.event.pull_request.number }}
+          EVENT_HEAD: ${{ github.event.pull_request.head.sha }}
+          EVENT_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          EVENT_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT" == workflow_dispatch ]]; then
+            [[ "$INPUT_PR" =~ ^[0-9]+$ ]] || { echo "::error::pr input is not a pull request number"; exit 1; }
+            info="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$INPUT_PR")"
+            if ! jq -e --arg repo "$GITHUB_REPOSITORY" '
+              .state == "open" and (.draft | not)
+              and .head.repo.full_name == $repo
+              and .base.repo.full_name == $repo and .base.ref == "main"
+              and (.head.sha | test("^[0-9a-f]{40}$"))' <<<"$info" >/dev/null; then
+              echo "::error::pull request #$INPUT_PR cannot be built automatically (closed, draft, fork, other repository or not based on main)"
+              exit 1
+            fi
+            number="$INPUT_PR"
+            head="$(jq -r .head.sha <<<"$info")"
+            head_ref="$(jq -r .head.ref <<<"$info")"
+            base="$(jq -r .base.sha <<<"$info")"
+          else
+            number="$EVENT_PR"
+            head="$EVENT_HEAD"
+            head_ref="$EVENT_HEAD_REF"
+            base="$EVENT_BASE"
+          fi
+          printf 'number=%s\nhead=%s\nhead_ref=%s\nbase=%s\n' "$number" "$head" "$head_ref" "$base" >>"$GITHUB_OUTPUT"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           # The commit itself, not GitHub's trial merge with main. All of the
           # history, so that BASE and main are there to compare with.
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ steps.pr.outputs.head }}
           fetch-depth: 0
           persist-credentials: false
 
       - name: Find the affected builds
         id: affected
         env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
+          BASE: ${{ steps.pr.outputs.base }}
+          HEAD: ${{ steps.pr.outputs.head }}
         run: |
           set -euo pipefail
           raw="$(bash scripts/build/affected.sh "$BASE" "$HEAD" main)"
@@ -66,6 +118,25 @@ jobs:
           fi
           printf 'builds=%s\nany=%s\nby_hand=%s\n' "$builds" "$any" "$by_hand" >>"$GITHUB_OUTPUT"
 
+  start-checks:
+    name: Start Checks on the tested commit
+    needs: decide
+    if: needs.decide.outputs.any == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      # workflow_dispatch takes a branch, not a commit: Checks runs on the
+      # pull request's branch, and the merge waits for a run of exactly the
+      # tested commit (a branch that has moved on never matches).
+      - name: Dispatch Checks
+        if: github.event_name == 'workflow_dispatch' && needs.decide.outputs.by_hand == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_REF: ${{ needs.decide.outputs.head_ref }}
+        run: gh workflow run lint.yml --repo "$GITHUB_REPOSITORY" --ref "$HEAD_REF"
+
   build:
     name: Build ${{ matrix.build }}
     needs: decide
@@ -82,13 +153,13 @@ jobs:
     with:
       build: ${{ matrix.build }}
       channel: main
-      builder_ref: ${{ github.event.pull_request.head.sha }}
+      builder_ref: ${{ needs.decide.outputs.head }}
       publish: false
     secrets: inherit
 
   merge:
     name: Merge the pull request
-    needs: [decide, build]
+    needs: [decide, build, start-checks]
     if: needs.decide.outputs.any == 'true' && needs.decide.outputs.by_hand == 'false'
     runs-on: ubuntu-26.04
     timeout-minutes: 30
@@ -98,21 +169,21 @@ jobs:
       actions: write
     env:
       GH_TOKEN: ${{ github.token }}
-      PR: ${{ github.event.pull_request.number }}
-      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      PR: ${{ needs.decide.outputs.pr }}
+      HEAD_SHA: ${{ needs.decide.outputs.head }}
       BUILDS: ${{ needs.decide.outputs.builds }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ needs.decide.outputs.head }}
           persist-credentials: false
 
       - name: Wait for Checks on the tested commit
         run: |
           set -euo pipefail
           for attempt in $(seq 1 60); do
-            runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/lint.yml/runs?event=pull_request&head_sha=$HEAD_SHA&per_page=100")"
-            state="$(jq -r --arg sha "$HEAD_SHA" '[.workflow_runs[] | select(.event == "pull_request" and .head_sha == $sha)] | sort_by(.created_at) | last // {} | "\(.status // "missing") \(.conclusion // "-")"' <<<"$runs")"
+            runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/lint.yml/runs?head_sha=$HEAD_SHA&per_page=100")"
+            state="$(jq -r --arg sha "$HEAD_SHA" '[.workflow_runs[] | select(.head_sha == $sha)] | sort_by(.created_at) | last // {} | "\(.status // "missing") \(.conclusion // "-")"' <<<"$runs")"
             case "$state" in
               "completed success") break ;;
               "completed "*) echo "::error::Checks did not pass on $HEAD_SHA ($state)"; exit 1 ;;

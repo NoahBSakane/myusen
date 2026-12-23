@@ -36,6 +36,8 @@ GitHub Actions の `Build` を手動で起動する(入力 `build` を空にす�
 
 同じリポジトリの下書きでない pull request がビルド入力(`features/`・`devices/`・`builds/`・ビルド用スクリプト)を変えると、`PR Build` が影響するビルドをリリースせずに組み、同じコミットで `Checks` も通ったら承認なしで main に入れ、影響するビルドを main 向けに起動する(`scripts/build/affected.sh`、`scripts/pr/merge.sh`)。マージコミットは作らず、組んだコミットまで main を早送りするので、PR は main の先端に載せておく。遅れている PR は組まずに失敗する。ワークフローを変える PR は組むだけで、入れるのは手で行う。どのビルドにも影響しない PR(文書や lab の pins だけなど)は自動マージしない。
 
+`GITHUB_TOKEN` で作った PR は `pull_request` のワークフローが自動で始まらないため、`PR Build` は PR 番号を入力にした `workflow_dispatch` でも起動できる。この経路では API で PR を引き、開いていて下書きでなく、同じリポジトリの枝で main 向けであることを確かめ、その head のコミットを組む。`Checks` は PR の枝で起動し、組んだコミットと同じコミットでの成功を待つ(枝が先へ進んでいたら合わずに失敗する)。fork の PR・下書き・別リポジトリの枝は起動を拒否し、ワークフローを変える PR は自動マージしない。
+
 手元では、pins-main.json の SHA で OpenWrt ツリーを取り出してから:
 
 ```sh
@@ -57,7 +59,7 @@ scripts/check/image.sh buffalo_wxr-5950ax12-router /path/to/openwrt
 | main | このリポジトリの pre-release | 3 世代 + 14 日未満のもの |
 | lab(試験中) | https://github.com/NoahBSakane/umusen の Releases | 3 |
 
-`Sealed` ワークフローが毎日 03:30 JST に、各ビルドの main リリースのうち公開から 7 日以上たち、公開後に `bug` ラベルの付いた Issue(PR を除く)が立っていない最新のものを選び、成果物をそのまま(再ビルドせず)sealed リリースにコピーする。タグは元の `<build>-main-<stamp>-<runid>` の `main` を `sealed` に替えたもので、同じ日の実行を繰り返しても二重に作らない。1 つのビルドが昇格できなくても、ほかのビルドは進む。main が 3 世代を超えて残ることがあるのは、昇格する前に候補が消えないようにするため。実機の検証結果は記録の形式が決まるまで自動判定に入れていない。
+`Sealed` ワークフローが毎日 03:30 JST に、各ビルドの main リリースのうち添付に `build-inputs.json` があり、公開から 7 日以上たち、公開後に Issue が立っていない最新のものを選び、成果物をそのまま(再ビルドせず)sealed リリースにコピーする。Issue は開閉を問わず、PR、見張りが立てた Issue(`github-actions[bot]`)、`enhancement` または `question` ラベルの付いた Issue は数えない。タグは元の `<build>-main-<stamp>-<runid>` の `main` を `sealed` に替えたもので、同じ日の実行を繰り返しても二重に作らない。1 つのビルドが昇格できなくても、ほかのビルドは進む。main が 3 世代を超えて残ることがあるのは、昇格する前に候補が消えないようにするため。実機の検証結果は記録の形式が決まるまで自動判定に入れていない。
 
 `Pages` ワークフローが、両方の Releases から一覧ページと kmod フィードを組み立てて GitHub Pages に出す。動くのは `Build` と `Sealed` の後と、毎日 1 回(どれも、変化が無ければ何もしない)。Pages は 1 GB までなので、フィードは各チャンネルの最新の版から順に、入る分だけ載せる。載らない分は Releases の `kmod-feed.tar.zst` にある。
 
@@ -68,6 +70,8 @@ lab は `builds/<機種>-<役割>/pins-lab.json` があるビルドだけ。`umu
 ## 上流の監視
 
 `Watch` ワークフローが毎日、固定した各ツリー・feed と上流ビルダー・カーネルの版を上流の先端と比べ、変わったパスを S(セキュリティ)/B(当方に効く修正)/R(挙動要確認)/N(他機種のみ)に分けて 1 つの Issue にまとめる。S と OpenWrt のセキュリティ勧告は非公開の宛先にだけ出す。宛先の非公開リポジトリが `watch-private.yml` を呼べば、そのリポジトリ自身のトークンで自分の Issue に書く(個人のトークンは要らない)。公開側の `Watch` から変数 `WATCH_PRIVATE_REPO` と secret `WATCH_PRIVATE_TOKEN` で送ることもできる。台帳の行は、上流に入ったこと(PR のマージ、パッチの逆適用)が分かれば自動で閉じる。
+
+各ビルドの `pins-main.json` が指すツリーと feed の先端が進んでいれば、`builds/<名前>/pins-main.json` の SHA を更新する PR を `watch/pins` 枝から 1 つ作り、`PR Build` を起動する。共有ファイル(`builds/_shared/*.json`)で定義した feed は共有ファイルの SHA を更新し、ビルドの `pins-main.json` で同じ名前の feed を差し替えている場合はビルド側だけを更新する。枝は main の先端から切り、その枝から開いた PR が既にある間は重ねて作らない。開いている PR の無い枝が残っていれば main から作り直す。
 
 ## 再配布に条件があるバイナリ
 

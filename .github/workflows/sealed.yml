@@ -1,7 +1,8 @@
 # Promotion to sealed (DESIGN §3): the newest main release of each build that
-# is 7 days old and has had no bug Issue filed since it was published is
-# copied to a sealed release, without rebuilding. Runs daily on its own; a
-# manual run takes an optional build name.
+# is 7 days old and has had no Issue filed since it was published (PRs, the
+# watch's Issues, and enhancement or question Issues do not count) is copied
+# to a sealed release, without rebuilding. Runs daily on its own; a manual run
+# takes an optional build name.
 name: Sealed
 
 on:

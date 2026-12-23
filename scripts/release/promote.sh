@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Promote eligible main releases to sealed (DESIGN §3): the newest main
-# release of each build that is LAG_DAYS old and has had no bug Issue filed
-# since it was published is copied as a sealed release with the same assets
+# release of each build that is LAG_DAYS old and has had no Issue filed since
+# it was published (as decided by candidate.sh) is copied as a sealed release
+# with the same assets
 # (no rebuild, same bytes and attestations). Old sealed releases beyond the
 # newest 3 are removed. The builds are independent: one that cannot be promoted
 # does not hold back the others, but the run fails at the end.
