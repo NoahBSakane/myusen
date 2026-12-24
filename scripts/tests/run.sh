@@ -218,12 +218,14 @@ fx "repos/o/tree/compare/$SHA_A...$H1?per_page=100&page=2" '{"total_commits":4,"
 fx "repos/o/tree/commits/c1?per_page=100" '{"files":[{"filename":"package/network/services/dnsmasq/Makefile"}]}'
 fx "repos/o/tree/commits/c2?per_page=100" '{"files":[{"filename":"package/firmware/fw/Makefile"},{"filename":"package/libs/st/Makefile"},{"filename":"package/libs/foo/patches/renamed-later.patch"},{"filename":"package/libs/foo/Makefile"},{"filename":"package/libs/foo/patches/1.patch"}]}'
 fx "repos/o/tree/commits/c3?per_page=100" '{"files":[{"filename":"package/libs/bar/Makefile"},{"filename":"package/kernel/mac/Makefile"},{"filename":"target/linux/generic/kernel-7.3"},{"filename":"target/linux/realtek/b"}]}'
+# shellcheck disable=SC2016  # Make variables, not shell ones
 fx "repos/o/tree/contents/package/libs/foo/Makefile?ref=$H1" 'PKG_NAME:=foo
 define Package/lib$(PKG_NAME)/default
 define Package/lib$(PKG_NAME)
 '
 fx "repos/o/tree/contents/package/libs/bar/Makefile?ref=$H1" 'define Package/libbar
 '
+# shellcheck disable=SC2016  # Make variables, not shell ones
 fx "repos/o/tree/contents/package/firmware/fw/Makefile?ref=$H1" 'define Package/fw-default
 include $(INCLUDE_DIR)/package.mk
 include $(wildcard ./*.mk)
@@ -231,6 +233,7 @@ include $(wildcard ./*.mk)
 fx "repos/o/tree/contents/package/firmware/fw?ref=$H1" '[{"type":"file","name":"ath.mk","path":"package/firmware/fw/ath.mk"},{"type":"file","name":"Makefile","path":"package/firmware/fw/Makefile"}]'
 fx "repos/o/tree/contents/package/firmware/fw/ath.mk?ref=$H1" 'define Package/ath-firmware
 '
+# shellcheck disable=SC2016  # Make variables, not shell ones
 fx "repos/o/tree/contents/package/libs/st/Makefile?ref=$H1" 'define Package/libst
 define Build/InstallDev
 	$(CP) $(PKG_INSTALL_DIR)/usr/lib/libst.a $(1)/usr/lib/

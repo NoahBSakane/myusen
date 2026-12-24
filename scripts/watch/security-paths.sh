@@ -53,6 +53,7 @@ fetch() {
 # only package (golang) and a library staged only as a static one (libmd) are
 # unknown: they can end up in what they build.
 makefile_state() {
+  # shellcheck disable=SC2016  # jq variables, not shell ones
   q -Rsr --arg dir "${1##*/}" 'include "classify"; (test("(?m)^[ \\t]*BUILDONLY[ \\t]*:?=[ \\t]*1")
       or (test("(?m)^define Build/InstallDev") and test("\\.a\\b") and (test("\\.so\\b") | not))) as $buildonly
     | makefile_packages($dir) as $n
@@ -64,6 +65,7 @@ makefile_state() {
 declare -A dirs=()
 package_state() {
   local path="$1" dir answer inc mk
+  # shellcheck disable=SC2016  # jq variables, not shell ones
   answer="$(q -n --arg p "$path" 'include "classify"; any(package_dirs($layout; $p)[]; installed_match(.; $inst[0]) | length > 0)')"
   if [[ "$answer" == true ]]; then state=yes; return; fi
   dir="$(dirname -- "$path")"
@@ -102,6 +104,7 @@ q -r 'include "classify"; select(.message // "" | security_text) | .sha' "$work/
 while IFS= read -r commit; do
   gh api --paginate "repos/$repo/commits/$commit?per_page=100" --jq '.files // [] | .[] | .filename, (.previous_filename // empty)' \
     >"$work/files.txt" 2>"$work/err" || log::die "$repo: cannot read a commit ($(grep -o 'HTTP [0-9]*' "$work/err" | head -n1 || true))"
+  # shellcheck disable=SC2016  # jq variables, not shell ones
   q -Rr 'include "classify"; select(. != "") | "\(image_path($layout; .; $rules[0]))\t\(.)"' "$work/files.txt" >"$work/graded.txt"
   while IFS=$'\t' read -r kind path; do
     if [[ "$kind" == package ]]; then package_state "$path"; else state="$kind"; fi
