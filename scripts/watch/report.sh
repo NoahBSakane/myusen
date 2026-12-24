@@ -14,8 +14,11 @@ if [[ "$which" == public ]]; then
     def cell: tostring | gsub("[\r\n]"; " ") | gsub("\\|"; "\\|");
     def glabel: {"S": "セキュリティ", "B": "当方に効く修正", "R": "挙動要確認", "N": "他機種のみ", "要オーナー確認": "要確認"}[.];
     def grades: ["B", "R", "N", "要オーナー確認"];
-    [.[] | select(.kind != "ghsa" and .class != "S")
-         | if .kind == "files" then .paths |= map(select(.[0] != "S")) else . end] as $ev
+    [.[] | select(.kind != "ghsa")
+         | if .kind == "files" then
+             (.paths | length) as $n | .paths |= map(select(.[0] != "S"))
+             | select($n == 0 or (.paths | length) > 0)
+           else select(.class != "S") end] as $ev
     | ($ev | map(select(.kind == "files"))) as $files
     | ($ev | map(select(.kind != "files"))) as $other
     | [
@@ -59,7 +62,7 @@ else
         "### S のパス",
         "",
         (if ($s | length) == 0 then "該当なし。" else
-          ($s[] | "- \(.repo | cell)(\(.ref | cell)): \(.paths[0:10] | map(cell) | join(", "))\(if (.paths | length) > 10 then " ほか \(.paths | length - 10) 件" else "" end)") end),
+          ($s[] | "- \(.repo | cell)(\(.ref | cell)): \(.paths | map(sub("/((patches|files|src)(-[^/]*)?|(backport|pending|hack)-[^/]*|htdocs|luasrc|ucode|root|po)/.*$"; "") | sub("/(Makefile|Config\\.in)$"; "")) | unique | "\(.[0:200] | map(cell) | join(", "))\(if length > 200 then " ほか \(length - 200) 件" else "" end)")") end),
         (if ($o | length) == 0 then empty else ("", "### その他", "", ($o[] | "- \(.kind) \(.source | cell): \(.detail // "" | cell)")) end)
       ] | .[] end' "$events"
 fi

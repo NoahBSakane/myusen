@@ -136,7 +136,7 @@ rm -rf "$t"
 # --- watch --------------------------------------------------------------
 # Classification, ported from the old watch.
 cls() { jq -rn -L "$SRC/scripts/watch" --slurpfile r "$SRC/scripts/watch/rules.json" --arg l "$1" --arg p "$2" --argjson i "$3" \
-  'include "classify"; classify($l; $p; ""; $i; $r[0] + {own_targets: ["qualcommax"]})'; }
+  'include "classify"; classify($l; $p; []; $i; $r[0] + {own_targets: ["qualcommax"]})'; }
 c_ok=1
 while IFS='|' read -r want layout path inst; do
   got="$(cls "$layout" "$path" "$inst")"
@@ -159,6 +159,14 @@ if [[ "$(jq -cn -L "$SRC/scripts/watch" --slurpfile r "$SRC/scripts/watch/rules.
    advisory_matches({summary: "wget: uses curl internally"}; ["curl"]; $r[0]).matched,
    advisory_matches({summary: "x", vulnerabilities: [{package: {name: "dnsmasq"}}]}; ["dnsmasq", "curl"]; $r[0]).matched]')" \
    == '[["wpad-openssl"],[],["dnsmasq"]]' ]]; then ok "watch: advisory matching"; else ng "watch: advisory matching"; fi
+
+# An event graded S keeps its other paths in the public report.
+t="$(mktemp -d)"
+echo '[{"kind":"files","repo":"o/r","ref":"m","tier":3,"pin":"a","head":"b","ahead_by":1,"class":"S","paths":[["S","libs/secret/Makefile"],["S","libs/secret/patches/1.patch"],["B","net/curl/Makefile"]]}]' >"$t/e.json"
+if pub="$("$SRC/scripts/watch/report.sh" "$t/e.json" public)" && priv="$("$SRC/scripts/watch/report.sh" "$t/e.json" private)" \
+   && grep -q net/curl <<<"$pub" && ! grep -q secret <<<"$pub" && grep -q ': libs/secret$' <<<"$priv"; then ok "watch: an S event keeps its other paths public"
+else ng "watch: an S event keeps its other paths public" "$pub$priv"; fi
+rm -rf "$t"
 
 # watch.sh end to end against a fake gh.
 r="$(fixture)"
@@ -202,7 +210,33 @@ YAML
 fx() { printf '%s' "$2" >"$r/fx/$(tr '/?&=.' '_____' <<<"$1").json"; }
 fx "repos/o/tree" '{"full_name":"o/tree","archived":false}'
 fx "repos/o/tree/commits/m" "{\"sha\":\"$H1\"}"
-fx "repos/o/tree/compare/$SHA_A...$H1" '{"status":"ahead","ahead_by":2,"files":[{"filename":"target/linux/x/a.c"},{"filename":"target/linux/realtek/b"},{"filename":"package/network/services/dnsmasq/Makefile"}]}'
+# Security commits: found by the message, in installed packages only, also when
+# the package name differs from its directory (libfoo8 from package/libs/foo).
+fx "repos/o/tree/compare/$SHA_A...$H1" '{"status":"ahead","ahead_by":4,"total_commits":4,"commits":[{"sha":"c1","commit":{"message":"dnsmasq: update\n\nFixes: CVE-2026-1"}},{"sha":"c2","commit":{"message":"foo: apply CVE fixes"}}],"files":[{"filename":"target/linux/x/a.c"},{"filename":"target/linux/realtek/b"},{"filename":"package/network/services/dnsmasq/Makefile"},{"filename":"package/libs/foo/Makefile"},{"filename":"package/libs/foo/patches/1.patch"},{"filename":"package/libs/bar/Makefile"},{"filename":"package/libs/baz/Makefile"},{"filename":"package/kernel/mac/Makefile"},{"filename":"target/linux/generic/kernel-7.3"}]}'
+fx "repos/o/tree/compare/$SHA_A...$H1?per_page=100&page=1" '{"total_commits":4,"commits":[{"sha":"c1","commit":{"message":"dnsmasq: update\n\nFixes: CVE-2026-1"}},{"sha":"c2","commit":{"message":"foo: apply CVE fixes"}}]}'
+fx "repos/o/tree/compare/$SHA_A...$H1?per_page=100&page=2" '{"total_commits":4,"commits":[{"sha":"c3","commit":{"message":"bar: fix CVE-2026-3, kernel: too"}},{"sha":"c4","commit":{"message":"baz: update"}}]}'
+fx "repos/o/tree/commits/c1?per_page=100" '{"files":[{"filename":"package/network/services/dnsmasq/Makefile"}]}'
+fx "repos/o/tree/commits/c2?per_page=100" '{"files":[{"filename":"package/firmware/fw/Makefile"},{"filename":"package/libs/st/Makefile"},{"filename":"package/libs/foo/patches/renamed-later.patch"},{"filename":"package/libs/foo/Makefile"},{"filename":"package/libs/foo/patches/1.patch"}]}'
+fx "repos/o/tree/commits/c3?per_page=100" '{"files":[{"filename":"package/libs/bar/Makefile"},{"filename":"package/kernel/mac/Makefile"},{"filename":"target/linux/generic/kernel-7.3"},{"filename":"target/linux/realtek/b"}]}'
+fx "repos/o/tree/contents/package/libs/foo/Makefile?ref=$H1" 'PKG_NAME:=foo
+define Package/lib$(PKG_NAME)/default
+define Package/lib$(PKG_NAME)
+'
+fx "repos/o/tree/contents/package/libs/bar/Makefile?ref=$H1" 'define Package/libbar
+'
+fx "repos/o/tree/contents/package/firmware/fw/Makefile?ref=$H1" 'define Package/fw-default
+include $(INCLUDE_DIR)/package.mk
+include $(wildcard ./*.mk)
+'
+fx "repos/o/tree/contents/package/firmware/fw?ref=$H1" '[{"type":"file","name":"ath.mk","path":"package/firmware/fw/ath.mk"},{"type":"file","name":"Makefile","path":"package/firmware/fw/Makefile"}]'
+fx "repos/o/tree/contents/package/firmware/fw/ath.mk?ref=$H1" 'define Package/ath-firmware
+'
+fx "repos/o/tree/contents/package/libs/st/Makefile?ref=$H1" 'define Package/libst
+define Build/InstallDev
+	$(CP) $(PKG_INSTALL_DIR)/usr/lib/libst.a $(1)/usr/lib/
+'
+fx "repos/o/tree/contents/package/kernel/mac/Makefile?ref=$H1" 'define KernelPackage/mac80211
+'
 fx "repos/openwrt/packages" '{"full_name":"openwrt/packages","archived":false}'
 fx "repos/openwrt/packages/commits/master" "{\"sha\":\"$SHA_B\"}"
 fx "repos/up/x/pulls/7" '{"state":"closed","merged":true}'
@@ -212,24 +246,26 @@ cat >"$r/fakebin/gh" <<'GH'
 [[ "$1" == api ]] && shift
 path="" jqx=""
 while [[ $# -gt 0 ]]; do
-  case "$1" in -X|-H|--input) shift 2 ;; --jq) jqx="$2"; shift 2 ;; *) path="$1"; shift ;; esac
+  case "$1" in --paginate) shift ;; -X|-H|--input) shift 2 ;; --jq) jqx="$2"; shift 2 ;; *) path="$1"; shift ;; esac
 done
 f="$FX/$(tr '/?&=.' '_____' <<<"$path").json"
-[[ -f "$f" ]] || { echo "fake gh: no fixture for $path" >&2; exit 1; }
+[[ -f "$f" ]] || { echo "fake gh: no fixture for $path (HTTP 404)" >&2; exit 1; }
 if [[ -n "$jqx" ]]; then jq -r "$jqx" "$f"; else cat "$f"; fi
 GH
 chmod +x "$r/fakebin/gh"
-printf 'dnsmasq\n' >"$r/installed.txt"
+printf 'ath-firmware\ndnsmasq\nkmod-mac80211\nlibfoo8\n' >"$r/installed.txt"
 echo '{"snapshot":{"ghsa":{"GHSA-old":"2026-01-01T00:00:00Z"}}}' >"$r/prior.json"
 if out="$(FX="$r/fx" PATH="$r/fakebin:$PATH" "$r/scripts/watch/watch.sh" --out "$r/out" --state "$r/prior.json" --installed "$r/installed.txt" --tree "t1=$r/tree" 2>&1)"; then
   ev="$r/out/events.json"
   if jq -e '
-      (map(select(.kind == "files"))[0] | .class == "R" and (.paths | map(.[0]) | sort) == ["B", "N", "R"])
+      (map(select(.kind == "files"))[0] | .class == "要オーナー確認"
+        and ([.paths[] | select(.[0] == "S") | .[1]] | sort) == ["package/firmware/fw/Makefile", "package/kernel/mac/Makefile", "package/libs/foo/Makefile", "package/libs/foo/patches/1.patch", "package/libs/foo/patches/renamed-later.patch", "package/libs/st/Makefile", "package/network/services/dnsmasq/Makefile", "target/linux/generic/kernel-7.3"]
+        and ([.paths[] | select(.[0] != "S") | .[0]] | sort) == ["N", "R", "要オーナー確認", "要オーナー確認"])
       and (map(select(.kind == "ledger_landed") | .source) | sort) == ["a-pr", "b-patch"]
       and (map(select(.kind == "ghsa") | .source) == ["GHSA-new"])
       and (map(select(.kind == "ghsa"))[0].class == "要オーナー確認")' "$ev" >/dev/null \
      && [[ "$(tr '\n' ' ' <"$r/out/closable.txt")" == "a-pr b-patch " ]] \
-     && ! grep -q GHSA "$r/out/public.md" && grep -q GHSA-new "$r/out/private.md" \
+     && ! grep -q 'GHSA\|libs/foo\|dnsmasq/Makefile' "$r/out/public.md" && grep -q libs/foo "$r/out/private.md" && grep -q GHSA-new "$r/out/private.md" \
      && jq -e '.changed == true' "$r/out/result.json" >/dev/null; then
     ok "watch: end to end (classify, ledger checks, advisories, public/private split)"
   else ng "watch: end to end" "$(cat "$ev" "$r/out/closable.txt" "$r/out/public.md" "$r/out/private.md")"; fi

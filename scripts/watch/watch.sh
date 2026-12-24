@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Upstream watch (DESIGN §2): compare every pinned tree and feed, and the extra
 # sources in scripts/watch/sources.json, with the tip of its branch; classify
-# the changed paths S/B/R/N; follow the ledger's upstream checks; and list new
-# OpenWrt security advisories. Writes, into OUT:
+# the changed paths S/B/R/N (S also by the commit messages); follow the
+# ledger's upstream checks; and list new OpenWrt security advisories. Writes,
+# into OUT:
 #   state.json     the new state (pass it back with --state next time)
 #   events.json    every event
 #   public.md      the Issue body without S events and advisories
@@ -164,12 +165,17 @@ while IFS= read -r src; do
     status="$(jq -r .status "$WORK/cmp.json")"
     ahead="$(jq -r '.ahead_by // 0' "$WORK/cmp.json")"
     changed_paths "$full" "$sha" "$head" "$WORK/cmp.json" >"$WORK/paths.txt"
-    jq -R . "$WORK/paths.txt" | jq -s -L "$WATCH" -c \
+    "$WATCH/security-paths.sh" "$full" "$sha" "$head" "$(jq -r .layout <<<"$src")" \
+      "$WORK/cmp.json" "$WORK/installed.json" "$WORK/rules.json" >"$WORK/secure.txt"
+    jq -R . "$WORK/secure.txt" | jq -s . >"$WORK/secure.json"
+    # A path that a later commit renamed or removed is not in the net diff.
+    sort -u "$WORK/paths.txt" "$WORK/secure.txt" | jq -R . | jq -s -L "$WATCH" -c \
       --argjson s "$src" --arg sha "$sha" --arg head "$head" --arg status "$status" --argjson ahead "$ahead" \
-      --slurpfile inst "$WORK/installed.json" --slurpfile rules "$WORK/rules.json" '
+      --slurpfile inst "$WORK/installed.json" --slurpfile rules "$WORK/rules.json" \
+      --slurpfile secure "$WORK/secure.json" '
       include "classify";
       . as $paths
-      | [$paths[] | [classify($s.layout; .; ""; $inst[0]; $rules[0]), .]] as $graded
+      | [$paths[] | [classify($s.layout; .; $secure[0]; $inst[0]; $rules[0]), .]] as $graded
       | {kind: "files", source: $s.name, repo: $s.repo, ref: $s.ref, tier: $s.tier,
          builds: ($s.builds // []), pin: $sha, head: $head, status: $status, ahead_by: $ahead,
          class: ([$graded[][0]] | max_grade), paths: $graded,
@@ -271,7 +277,7 @@ jq -n --argjson snap "$(cat "$WORK/snapshot.json")" --arg d "$digest" --argjson 
   {schema: 1, checked_at: (now | todate), digest: $d, snapshot: $snap,
    public_issue: ($prior.public_issue // null), private_issue: ($prior.private_issue // null)}' >"$OUT/state.json"
 jq -n --argjson changed "$changed" --arg d "$digest" \
-  --argjson pub "$(jq '[.[] | select(.kind != "ghsa" and .class != "S")] | length' "$OUT/events.json")" \
+  --argjson pub "$(jq '[.[] | select(.kind != "ghsa" and (.class != "S" or (.paths // [] | any(.[0] != "S"))))] | length' "$OUT/events.json")" \
   --argjson priv "$(jq '[.[] | select(.kind == "ghsa" or .class == "S" or (.paths // [] | any(.[0] == "S")))] | length' "$OUT/events.json")" \
   --argjson clos "$(jq -R . "$OUT/closable.txt" | jq -s .)" \
   '{changed: $changed, digest: $d, public: $pub, private: $priv, closable: $clos}' | tee "$OUT/result.json"

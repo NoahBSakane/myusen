@@ -31,15 +31,54 @@ def installed_match($dir; $installed):
       or ($norm != $dir and . == $norm))]
   | unique;
 
-def classify($layout; $path; $msg; $installed; $rules):
-  (($msg + " " + $path) | ascii_downcase) as $l
-  | if ($l | test("\\bcve-[0-9]|\\bghsa-|security|vulnerability")) then "S"
+def security_text: ascii_downcase | test("(^|[^a-z0-9])(cves?|ghsa)([^a-z0-9]|$)|security|vulnerab");
+
+# $secure lists the paths that a security commit changed in something the
+# images carry (scripts/watch/security-paths.sh).
+def classify($layout; $path; $secure; $installed; $rules):
+  ($path | ascii_downcase) as $l
+  | if ($secure | index($path)) != null or ($path | security_text) then "S"
     elif ($l | contains("openssh")) then "S"
     elif any($rules.behavior_paths[]; . as $re | $path | test($re)) then "R"
     elif any(($rules.own_targets // [])[]; . as $t | $path | startswith("target/linux/" + $t + "/")) then "R"
     elif any(package_dirs($layout; $path)[]; installed_match(.; $installed) | length > 0) then "B"
     elif any($rules.other_targets[]; . as $t | ("/" + $path + "/") | contains("/" + $t + "/")) then "N"
     else "要オーナー確認" end;
+
+# Can the path end up in one of our images, as far as the layout tells? Used
+# for security commits: "package" (ask its package), true or false.
+def image_path($layout; $path; $rules):
+  ($path | split("/")) as $p
+  | if ($p | length) < 2 then ($path | endswith(".mk"))
+    elif $p[0] | startswith(".") then false
+    elif $layout != "tree" then "package"
+    elif $p[0] == "package" then "package"
+    elif $p[0] == "target" and $p[1] == "linux" then
+      ($p[2] == "generic" or (($rules.own_targets // []) | index($p[2])) != null)
+    else ($p[0] | IN("config", "include", "toolchain", "target")) end;
+
+# Names a package Makefile in directory $dir defines, with $(PKG_NAME) and the
+# like resolved. KernelPackage/x installs as kmod-x; luci.mk names the package
+# after the directory.
+def makefile_packages($dir):
+  . as $t
+  | ([$t | scan("(?m)^[ \t]*([A-Z_]+)[ \t]*[:?]?=[ \t]*([^\\s$]+)[ \t]*$") | {key: .[0], value: .[1]}] | from_entries) as $v
+  | ([$t | scan("(?m)^define (Kernel)?Package/([^/\\s]+)")
+      | (if .[0] then "kmod-" else "" end) + (.[1] | gsub("\\$[({](?<n>[A-Z_]+)[)}]"; $v[.n] // "?"))
+      | select(test("[?$]") | not)]
+     + (if ($t | test("(?m)^include .*luci\\.mk")) then [$dir] else [] end)) | unique;
+
+# Directories, below the Makefile's own, of the .mk files it includes.
+def makefile_include_dirs:
+  [scan("(?m)^-?include[ \t]+(?:\\$\\((?:sort[ \t]+\\$\\()?wildcard[ \t]+)?([^$\\s]*\\.mk)") | .[0] | ltrimstr("./")
+   | select((startswith("/") or startswith("..")) | not)
+   | if contains("/") then sub("/[^/]*$"; "") else "" end] | unique[];
+
+# Is one of $names installed? An installed library name can carry its ABI
+# version (libnettle -> libnettle8, libsqlite3 -> libsqlite3-0).
+def installs($names; $installed):
+  any($names[]; . as $n | any($installed[];
+    . == $n or (startswith($n) and (.[($n | length):] | test("^-?[0-9][0-9._]*$")))));
 
 def installed_matches($layout; $paths; $installed):
   [$paths[] | package_dirs($layout; .)[] | installed_match(.; $installed)[]] | unique;
