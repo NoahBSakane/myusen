@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "checked_at": "2026-12-24T01:08:29Z",
-  "digest": "d6ef2115c910b518f0a05230e7f5e25c7cdf19fd006883c8be0d7368ab1eeb45",
+  "checked_at": "2026-12-25T01:02:36Z",
+  "digest": "3202e04aae9935030fd564ae8d202c6de53196c7393f50e945e88092808a9b72",
   "snapshot": {
     "sources": {
       "JuliusBairaktaris/luci@luci-app-ppe-qos": {
@@ -20,17 +20,17 @@
         "archived": false
       },
       "openwrt/luci@master": {
-        "head": "b014e845e02764842b309435002adaea60263940",
+        "head": "321911792573c41f443e99a77849e68f1b7146c9",
         "full_name": "openwrt/luci",
         "archived": false
       },
       "openwrt/openwrt@main": {
-        "head": "6940081090f51d46b54afe50891fa724056656e4",
+        "head": "204b548ec542e82ac02e180d434ee637c7724c9f",
         "full_name": "openwrt/openwrt",
         "archived": false
       },
       "openwrt/packages@master": {
-        "head": "09f22a340fb63957c74b19448d2c81a55dac4af8",
+        "head": "58bf5fea64eb187bb616ee52ac44763f4a480886",
         "full_name": "openwrt/packages",
         "archived": false
       },
