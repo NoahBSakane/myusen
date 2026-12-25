@@ -1,7 +1,7 @@
 {
-  "tree": {"name": "openwrt", "repo": "https://github.com/openwrt/openwrt.git", "ref": "main", "sha": "6940081090f51d46b54afe50891fa724056656e4"},
+  "tree": {"name": "openwrt", "repo": "https://github.com/openwrt/openwrt.git", "ref": "main", "sha": "204b548ec542e82ac02e180d434ee637c7724c9f"},
   "shared": ["_shared/feeds-openwrt.json"],
   "feeds": [
-    {"name": "luci", "repo": "https://github.com/openwrt/luci.git", "ref": "master", "sha": "b014e845e02764842b309435002adaea60263940"}
+    {"name": "luci", "repo": "https://github.com/openwrt/luci.git", "ref": "master", "sha": "321911792573c41f443e99a77849e68f1b7146c9"}
   ]
 }
