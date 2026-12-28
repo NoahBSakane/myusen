@@ -1,7 +1,7 @@
 {
   "comment": "OpenWrt feeds shared by every build. GitHub mirrors of git.openwrt.org.",
   "feeds": [
-    {"name": "packages", "repo": "https://github.com/openwrt/packages.git", "ref": "master", "sha": "2505457bf207829676ba452f58695447a42d8adf"},
+    {"name": "packages", "repo": "https://github.com/openwrt/packages.git", "ref": "master", "sha": "dd0dc8fdeef3e68a173ea9f66234bd65dfababad"},
     {"name": "routing", "repo": "https://github.com/openwrt/routing.git", "ref": "master", "sha": "519acc39b13a55272937b13dee6c837c9dba1a8d"},
     {"name": "telephony", "repo": "https://github.com/openwrt/telephony.git", "ref": "master", "sha": "06feffc2c154993f555b43756ef7db6dd7e58225"},
     {"name": "video", "repo": "https://github.com/openwrt/video.git", "ref": "master", "sha": "dcc17f1e849233246aac8f3233e0a2e04213f993"}
