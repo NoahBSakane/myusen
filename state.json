@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "checked_at": "2026-12-28T00:33:37Z",
-  "digest": "f36b14e44911fd3635afcf4905ba4ae6ce60bfff57699dddad004ad97a58f07e",
+  "checked_at": "2026-12-29T03:28:24Z",
+  "digest": "6556b176a227c5b2294af115e430097233e8c7e6ff1d1cac3d1a50875c920040",
   "snapshot": {
     "sources": {
       "JuliusBairaktaris/luci@luci-app-ppe-qos": {
@@ -15,22 +15,22 @@
         "archived": false
       },
       "JuliusBairaktaris/openwrt-ppe-nss@ppe-nss": {
-        "head": "3a793d8a9ae6d0ac62b3d8c5357f05f6c392350c",
+        "head": "964f56debc275ea993fd7b14f0f0824c5364915a",
         "full_name": "JuliusBairaktaris/openwrt-ppe-nss",
         "archived": false
       },
       "openwrt/luci@master": {
-        "head": "2472fb6916f481d344c7e6fc743fe52fee035226",
+        "head": "1db0ae9141363f166bcca188f8cbf3d4cce9a7d8",
         "full_name": "openwrt/luci",
         "archived": false
       },
       "openwrt/openwrt@main": {
-        "head": "30e256f721a7e7ffed75de6f1e62d9d33ccde2f2",
+        "head": "1a0bec5ae6a5494cb678d5aa90a9f7e89bcb1670",
         "full_name": "openwrt/openwrt",
         "archived": false
       },
       "openwrt/packages@master": {
-        "head": "dd0dc8fdeef3e68a173ea9f66234bd65dfababad",
+        "head": "7e5bbc818d7d6e7a3f51c2a4e82b1477cd79f1de",
         "full_name": "openwrt/packages",
         "archived": false
       },
@@ -45,7 +45,7 @@
         "archived": false
       },
       "openwrt/video@master": {
-        "head": "dcc17f1e849233246aac8f3233e0a2e04213f993",
+        "head": "c8482fac2429a5b62d396ca66b49cd43214a115e",
         "full_name": "openwrt/video",
         "archived": false
       },
