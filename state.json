@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "checked_at": "2026-12-29T03:28:24Z",
-  "digest": "6556b176a227c5b2294af115e430097233e8c7e6ff1d1cac3d1a50875c920040",
+  "checked_at": "2026-12-30T01:46:21Z",
+  "digest": "fc1db46ad857d4c688356e994de74eeb69814357602d61a3b202e009a9bede94",
   "snapshot": {
     "sources": {
       "JuliusBairaktaris/luci@luci-app-ppe-qos": {
@@ -20,17 +20,17 @@
         "archived": false
       },
       "openwrt/luci@master": {
-        "head": "1db0ae9141363f166bcca188f8cbf3d4cce9a7d8",
+        "head": "ff50f328bfa7de48669c3605274138ad77923eb0",
         "full_name": "openwrt/luci",
         "archived": false
       },
       "openwrt/openwrt@main": {
-        "head": "1a0bec5ae6a5494cb678d5aa90a9f7e89bcb1670",
+        "head": "218fac3ebf7d68c9277de724252215edafa3085f",
         "full_name": "openwrt/openwrt",
         "archived": false
       },
       "openwrt/packages@master": {
-        "head": "7e5bbc818d7d6e7a3f51c2a4e82b1477cd79f1de",
+        "head": "52336aab4fe15139f90f136de9e1debe5df53ede",
         "full_name": "openwrt/packages",
         "archived": false
       },
@@ -40,7 +40,7 @@
         "archived": false
       },
       "openwrt/telephony@master": {
-        "head": "06feffc2c154993f555b43756ef7db6dd7e58225",
+        "head": "bbaeee9aa6d420e2767ceae73c2bdc0772a8d549",
         "full_name": "openwrt/telephony",
         "archived": false
       },
