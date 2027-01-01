@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "checked_at": "2026-12-31T01:29:45Z",
-  "digest": "65da7c0921f585a3b0262d5298021597c05e45b110ec220641d6de0a9fc712e8",
+  "checked_at": "2027-01-01T01:47:06Z",
+  "digest": "f10d5e5c931ef623849e43dc3a00655ced67269dc90394f88d730a905cac1043",
   "snapshot": {
     "sources": {
       "JuliusBairaktaris/luci@luci-app-ppe-qos": {
@@ -20,17 +20,17 @@
         "archived": false
       },
       "openwrt/luci@master": {
-        "head": "e323cbcfa54eee0b74501d0433ef12847cab7b29",
+        "head": "9e20a76d20622946096bccacbe4557ddcc2adcd2",
         "full_name": "openwrt/luci",
         "archived": false
       },
       "openwrt/openwrt@main": {
-        "head": "396cb9911d3bb5602696c0963861c1ebc3672c72",
+        "head": "dc90bac4ce4525d56c87a16a49ea81c9a59a40aa",
         "full_name": "openwrt/openwrt",
         "archived": false
       },
       "openwrt/packages@master": {
-        "head": "fd96727ede82637deb2ea6438559a6f6411ba4cf",
+        "head": "239931a05db436c129b508d421ab9aa385953b01",
         "full_name": "openwrt/packages",
         "archived": false
       },
@@ -50,7 +50,7 @@
         "archived": false
       },
       "JuliusBairaktaris/Qualcommax_NSS_Builder@main": {
-        "head": "6397ce7614633d03f1499f35176bfde7c8f92ddb",
+        "head": "2e6a5b1c69a2b825ddd0d93f9ac00bf50d29fc39",
         "full_name": "JuliusBairaktaris/Qualcommax_NSS_Builder",
         "archived": false
       },
